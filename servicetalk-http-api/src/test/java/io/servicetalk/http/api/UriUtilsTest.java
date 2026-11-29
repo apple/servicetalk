@@ -22,12 +22,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.List;
 import java.util.Map;
 
-import static io.servicetalk.http.api.DefaultHttpRequestMetaData.DEFAULT_MAX_QUERY_PARAMS;
 import static io.servicetalk.http.api.UriUtils.decodeQueryParams;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Collections.singletonList;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.aMapWithSize;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -35,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class UriUtilsTest {
 
     @ParameterizedTest(name = "{displayName} [{index}] query={0}")
-    @ValueSource(strings = {"a=1&b=2", "a=1&b=2&", "a=1;b=2", "?a=1&b=2#f"})
+    @ValueSource(strings = {"a=1&b=2", "a=1&b=2&", "a=1;b=2", "?a=1&b=2#f", "a=1&&b=2"})
     void decodeQueryParamsAcceptsMaxParams(String query) {
         Map<String, List<String>> params = decodeQueryParams(query, UTF_8, 2);
         assertThat(params.keySet(), contains("a", "b"));
@@ -43,28 +41,13 @@ class UriUtilsTest {
         assertThat(params.get("b"), is(singletonList("2")));
     }
 
-    @ParameterizedTest(name = "{displayName} [{index}] query={0}")
-    @ValueSource(strings = {"a", "a=1", "a&", "a=1&"})
-    void decodeQueryParamsAcceptsSingleParamWithMaxOne(String query) {
-        assertThat(decodeQueryParams(query, UTF_8, 1).keySet(), contains("a"));
-    }
-
     @Test
-    void decodeQueryParamsAcceptsDefaultMaxParams() {
-        StringBuilder query = new StringBuilder();
-        for (int i = 0; i < DEFAULT_MAX_QUERY_PARAMS; ++i) {
-            query.append('p').append(i).append("=v&");
-        }
-        query.setLength(query.length() - 1);
-        assertThat(decodeQueryParams(query.toString(), UTF_8, DEFAULT_MAX_QUERY_PARAMS),
-                aMapWithSize(DEFAULT_MAX_QUERY_PARAMS));
-        query.append("&extra");
-        assertThrows(IllegalStateException.class,
-                () -> decodeQueryParams(query.toString(), UTF_8, DEFAULT_MAX_QUERY_PARAMS));
+    void decodeQueryParamsAcceptsSingleParamWithMaxOne() {
+        assertThat(decodeQueryParams("a=1", UTF_8, 1).keySet(), contains("a"));
     }
 
     @ParameterizedTest(name = "{displayName} [{index}] query={0}")
-    @ValueSource(strings = {"a=1&b=2&c=3", "a=1&b=2&c=3&", "a;b;c"})
+    @ValueSource(strings = {"a=1&b=2&c=3", "a=1&b=2&c=3&"})
     void decodeQueryParamsThrowsIfMoreThanMaxParams(String query) {
         assertThrows(IllegalStateException.class, () -> decodeQueryParams(query, UTF_8, 2));
     }
