@@ -27,6 +27,7 @@ import io.servicetalk.concurrent.api.Executor;
 import io.servicetalk.concurrent.api.Publisher;
 import io.servicetalk.concurrent.api.RetryStrategies;
 import io.servicetalk.concurrent.api.Single;
+import io.servicetalk.concurrent.api.SingleTerminalSignalConsumer;
 import io.servicetalk.http.api.FilterableReservedStreamingHttpConnection;
 import io.servicetalk.http.api.FilterableStreamingHttpClient;
 import io.servicetalk.http.api.HttpExecutionStrategies;
@@ -41,6 +42,7 @@ import io.servicetalk.http.api.StreamingHttpClientFilterFactory;
 import io.servicetalk.http.api.StreamingHttpRequest;
 import io.servicetalk.http.api.StreamingHttpRequester;
 import io.servicetalk.http.api.StreamingHttpResponse;
+import io.servicetalk.http.netty.RetryBudget.RequestBudget;
 import io.servicetalk.transport.api.ExecutionContext;
 import io.servicetalk.transport.api.RetryableException;
 import io.servicetalk.utils.internal.ThrowableUtils;
@@ -51,6 +53,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -86,7 +89,8 @@ import static java.util.Objects.requireNonNull;
  * {@link Builder#retryOther(BiFunction)}).
  * Similarly, max-retries for each flow can be set in the {@link BackOffPolicy}, as well
  * as a total max-retries to be respected by both flows, as set in
- * {@link Builder#maxTotalRetries(int)}.
+ * {@link Builder#maxTotalRetries(int)}. A {@link RetryBudget} limits retries across requests, see
+ * {@link Builder#retryBudget(RetryBudget)}.
  * @see RetryStrategies
  */
 public final class RetryingHttpRequesterFilter implements StreamingHttpClientFilterFactory {
@@ -100,10 +104,10 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
 
     private static final RetryingHttpRequesterFilter DISABLE_AUTO_RETRIES =
             new RetryingHttpRequesterFilter(true, DEFAULT_LB_TIMEOUT, false, false, false, 1, null,
-                    (__, ___) -> NO_RETRIES, null);
+                    (__, ___) -> NO_RETRIES, null, null);
     private static final RetryingHttpRequesterFilter DISABLE_ALL_RETRIES =
             new RetryingHttpRequesterFilter(false, DEFAULT_LB_TIMEOUT, true, false, false, 0, null,
-                    (__, ___) -> NO_RETRIES, null);
+                    (__, ___) -> NO_RETRIES, null, null);
 
     private final boolean waitForLb;
     @Nullable
@@ -117,6 +121,8 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
     private final BiFunction<HttpRequestMetaData, Throwable, BackOffPolicy> retryFor;
     @Nullable
     private final RetryCallbacks onRequestRetry;
+    @Nullable
+    private final RetryBudget retryBudget;
 
     RetryingHttpRequesterFilter(
             boolean waitForLb, @Nullable final Duration waitForLbTimeout,
@@ -124,7 +130,8 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
             final boolean returnOriginalResponses, final int maxTotalRetries,
             @Nullable final Function<HttpResponseMetaData, HttpResponseException> responseMapper,
             final BiFunction<HttpRequestMetaData, Throwable, BackOffPolicy> retryFor,
-            @Nullable final RetryCallbacks onRequestRetry) {
+            @Nullable final RetryCallbacks onRequestRetry,
+            @Nullable final RetryBudget retryBudget) {
         this.waitForLb = waitForLb;
         this.waitForLbTimeout = waitForLbTimeout;
         this.ignoreSdErrors = ignoreSdErrors;
@@ -134,6 +141,7 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
         this.responseMapper = responseMapper;
         this.retryFor = retryFor;
         this.onRequestRetry = onRequestRetry;
+        this.retryBudget = retryBudget;
     }
 
     @Override
@@ -173,6 +181,8 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
             private final HttpRequestMetaData requestMetaData;
             @Nullable
             private final RetryCallbacks retryCallbacks;
+            @Nullable
+            private final GuardedRequestBudget requestBudget;
             /**
              * The outer retry strategy handles both "load balancer not ready" and "request failed" cases. This count
              * discounts the former so the ladder strategies only count actual request attempts.
@@ -185,10 +195,12 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
 
             private OuterRetryStrategy(final Executor executor,
                                        final HttpRequestMetaData requestMetaData,
-                                       @Nullable final RetryCallbacks retryCallbacks) {
+                                       @Nullable final RetryCallbacks retryCallbacks,
+                                       @Nullable final GuardedRequestBudget requestBudget) {
                 this.executor = executor;
                 this.requestMetaData = requestMetaData;
                 this.retryCallbacks = retryCallbacks;
+                this.requestBudget = requestBudget;
             }
 
             private Exception toTimeoutException(NoAvailableHostException ex,
@@ -227,11 +239,15 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
 
             @Override
             public Completable apply(final int count, final Throwable t) {
+                final boolean lbNotReady = lbEventStream != null && t instanceof NoAvailableHostException;
+                if (requestBudget != null && !lbNotReady) {
+                    requestBudget.attemptFailed(count - lbNotReadyCount, t);
+                }
                 if (count > maxTotalRetries) {
                     return failed(t);
                 }
 
-                if (lbEventStream != null && t instanceof NoAvailableHostException) {
+                if (lbNotReady) {
                     ++lbNotReadyCount;
                     final Completable onHostsAvailable = lbEventStream
                             .onCompleteError(() -> new IllegalStateException("Subscriber listening for " +
@@ -257,6 +273,20 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
                     BackOffPolicy backOffPolicy = retryFor.apply(requestMetaData, t);
                     if (backOffPolicy != NO_RETRIES) {
                         final int offsetCount = count - lbNotReadyCount;
+                        if (requestBudget != null) {
+                            // The backoff strategy enforces its own maxRetries only after the fact, so check it here:
+                            // a budget asked first would pay for a retry that never happens.
+                            if (offsetCount > backOffPolicy.maxRetries) {
+                                return failed(t);
+                            }
+                            final RetryDecision decision = requestBudget.tryRetry(offsetCount, t);
+                            if (decision != RetryDecision.ALLOWED) {
+                                if (decision == RetryDecision.DENIED && retryCallbacks != null) {
+                                    retryCallbacks.retryDenied(count, requestMetaData, t);
+                                }
+                                return failed(t);
+                            }
+                        }
                         Completable retryWhen = backOffPolicy.newStrategy(executor).apply(offsetCount, t);
                         if (t instanceof DelayedRetryException) {
                             final Duration constant = ((DelayedRetryException) t).delay();
@@ -307,18 +337,18 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
         BiIntFunction<Throwable, Completable> retryStrategy(final HttpRequestMetaData requestMetaData,
                                                             final ExecutionContext<HttpExecutionStrategy> context,
                                                             final boolean forRequest) {
-            return newRetryStrategy(requestMetaData, context, forRequest);
+            return newRetryStrategy(requestMetaData, context, forRequest, null);
         }
 
-        private OuterRetryStrategy newRetryStrategy(final HttpRequestMetaData requestMetaData,
-                                                    final ExecutionContext<HttpExecutionStrategy> context,
-                                                    final boolean forRequest) {
+        private OuterRetryStrategy newRetryStrategy(
+                final HttpRequestMetaData requestMetaData, final ExecutionContext<HttpExecutionStrategy> context,
+                final boolean forRequest, @Nullable final GuardedRequestBudget requestBudget) {
             final HttpExecutionStrategy strategy = requestMetaData.context()
                     .getOrDefault(HTTP_EXECUTION_STRATEGY_KEY, context.executionStrategy());
             assert strategy != null;
             return new OuterRetryStrategy(strategy.isRequestResponseOffloaded() ?
                     context.executor() : context.ioExecutor(), requestMetaData,
-                    forRequest ? onRequestRetry : null);
+                    forRequest ? onRequestRetry : null, requestBudget);
         }
 
         @Override
@@ -331,10 +361,39 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
         @Override
         protected Single<StreamingHttpResponse> request(final StreamingHttpRequester delegate,
                                                         final StreamingHttpRequest request) {
-            final OuterRetryStrategy retryStrategy = newRetryStrategy(request, executionContext(), true);
             // State intentionally outside the defer because the request state is shared across subscribes. If
             // re-applying operators duplicates logic that isn't desirable and lead to StackOverflowException.
             final Publisher<Object> originalMessageBody = request.messageBody();
+            Single<StreamingHttpResponse> single;
+            if (retryBudget == null) {
+                single = attempts(delegate, request, originalMessageBody,
+                        newRetryStrategy(request, executionContext(), true, null));
+            } else {
+                // The budget tracks each subscribe, so the retry strategy is created per subscribe too. Its terminal
+                // signal precedes returnOriginalResponses below, so a returned error response counts as a failure.
+                single = Single.defer(() -> {
+                    final GuardedRequestBudget requestBudget =
+                            new GuardedRequestBudget(retryBudget.newRequest(request));
+                    return attempts(delegate, request, originalMessageBody,
+                            newRetryStrategy(request, executionContext(), true, requestBudget))
+                            .beforeFinally(requestBudget)
+                            .shareContextOnSubscribe();
+                });
+            }
+            if (returnOriginalResponses) {
+                single = single.onErrorResume(HttpResponseException.class, t -> {
+                    HttpResponseMetaData metaData = t.metaData();
+                    return (metaData instanceof StreamingHttpResponse ?
+                            Single.succeeded((StreamingHttpResponse) metaData) : Single.failed(t));
+                });
+            }
+            return single;
+        }
+
+        private Single<StreamingHttpResponse> attempts(final StreamingHttpRequester delegate,
+                                                       final StreamingHttpRequest request,
+                                                       final Publisher<Object> originalMessageBody,
+                                                       final OuterRetryStrategy retryStrategy) {
             Single<StreamingHttpResponse> single = Single.defer(() -> {
                 UnaryOperator<Publisher<?>> transformer = mayReplayRequestPayload ?
                         messageBodyDuplicator(originalMessageBody) : p -> originalMessageBody;
@@ -376,15 +435,7 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
             // 1. Metadata is shared across retries
             // 2. Publisher state is restored to original state for each retry
             // duplicatedRequest isn't used below because retryWhen must be applied outside the defer operator for (2).
-            single = single.retryWhen(retryStrategy);
-            if (returnOriginalResponses) {
-                single = single.onErrorResume(HttpResponseException.class, t -> {
-                    HttpResponseMetaData metaData = t.metaData();
-                    return (metaData instanceof StreamingHttpResponse ?
-                            Single.succeeded((StreamingHttpResponse) metaData) : Single.failed(t));
-                });
-            }
-            return single;
+            return single.retryWhen(retryStrategy);
         }
     }
 
@@ -816,6 +867,16 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
          * @param cause {@link Throwable} cause for the retry
          */
         void beforeRetry(int retryCount, HttpRequestMetaData requestMetaData, Throwable cause);
+
+        /**
+         * Called when a {@link RetryBudget} denies a retry, before the request fails with {@code cause}.
+         *
+         * @param retryCount the retry counter value the denied retry would have had
+         * @param requestMetaData {@link HttpRequestMetaData} that is not retried
+         * @param cause {@link Throwable} cause for the retry
+         */
+        default void retryDenied(int retryCount, HttpRequestMetaData requestMetaData, Throwable cause) {
+        }
     }
 
     /**
@@ -861,6 +922,9 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
 
         @Nullable
         private RetryCallbacks onRequestRetry;
+
+        @Nullable
+        private RetryBudget retryBudget;
 
         /**
          * By default, automatic retries wait for the associated {@link LoadBalancer} to be
@@ -1135,6 +1199,25 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
         }
 
         /**
+         * Limits {@link StreamingHttpClient#request(StreamingHttpRequest) request} retries with one
+         * {@link RetryBudget} shared by every client this filter is applied to. For a budget per host of a
+         * multi-address client, apply the filter in its
+         * {@link io.servicetalk.http.api.MultiAddressHttpClientBuilder#initializer initializer} with a new budget for
+         * each host.
+         * <p>
+         * A retry the budget denies fails the request with the failure that triggered it, and calls
+         * {@link RetryCallbacks#retryDenied(int, HttpRequestMetaData, Throwable)}.
+         *
+         * @param retryBudget the {@link RetryBudget} to use.
+         * @return {@code this}
+         * @see RetryBudgets
+         */
+        public Builder retryBudget(final RetryBudget retryBudget) {
+            this.retryBudget = requireNonNull(retryBudget);
+            return this;
+        }
+
+        /**
          * Builds a retrying {@link RetryingHttpRequesterFilter} with this' builders configuration.
          *
          * @return A new retrying {@link RetryingHttpRequesterFilter}
@@ -1229,7 +1312,133 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
                     };
             return new RetryingHttpRequesterFilter(waitForLb, waitForLbTimeout,
                     ignoreSdErrors, mayReplayRequestPayload,
-                    returnOriginalResponses, maxTotalRetries, responseMapper, allPredicate, onRequestRetry);
+                    returnOriginalResponses, maxTotalRetries, responseMapper, allPredicate, onRequestRetry,
+                    retryBudget);
+        }
+    }
+
+    private enum RetryDecision {
+        ALLOWED,
+        DENIED,
+        /**
+         * The request already ended, e.g. it was cancelled while the failure was evaluated.
+         */
+        REQUEST_ENDED
+    }
+
+    /**
+     * Keeps calls to a {@link RequestBudget} from overlapping and drops those after the request ends, without running
+     * the budget under a lock. Success and failure follow every hook call on the same chain, so only a cancel, which
+     * arrives on the caller's thread, can find a hook in progress.
+     */
+    private static final class GuardedRequestBudget implements SingleTerminalSignalConsumer<StreamingHttpResponse> {
+        private static final AtomicIntegerFieldUpdater<GuardedRequestBudget> stateUpdater =
+                AtomicIntegerFieldUpdater.newUpdater(GuardedRequestBudget.class, "state");
+        // attemptFailed and tryRetry run as IDLE -> IN_HOOK -> IDLE. Success and failure move IDLE -> DONE. A cancel
+        // moves IDLE -> DONE, or IN_HOOK -> CANCEL_PENDING, which the hook moves to DONE when it returns and then
+        // reports the cancel.
+        private static final int IDLE = 0;
+        private static final int IN_HOOK = 1;
+        private static final int CANCEL_PENDING = 2;
+        private static final int DONE = 3;
+
+        private final RequestBudget delegate;
+        private volatile int state;
+
+        GuardedRequestBudget(final RequestBudget delegate) {
+            this.delegate = requireNonNull(delegate, "newRequest returned null");
+        }
+
+        void attemptFailed(final int attempt, final Throwable cause) {
+            if (!stateUpdater.compareAndSet(this, IDLE, IN_HOOK)) {
+                return;
+            }
+            try {
+                delegate.attemptFailed(attempt, cause);
+            } catch (Throwable t) {
+                logUnexpected("attemptFailed", t);
+            }
+            exitHook();
+        }
+
+        RetryDecision tryRetry(final int attempt, final Throwable cause) {
+            if (!stateUpdater.compareAndSet(this, IDLE, IN_HOOK)) {
+                return RetryDecision.REQUEST_ENDED;
+            }
+            RetryDecision decision;
+            try {
+                decision = delegate.tryRetry(attempt, cause) ? RetryDecision.ALLOWED : RetryDecision.DENIED;
+            } catch (Throwable t) {
+                logUnexpected("tryRetry", t);
+                decision = RetryDecision.DENIED;
+            }
+            return exitHook() ? decision : RetryDecision.REQUEST_ENDED;
+        }
+
+        /**
+         * @return {@code false} if the request was cancelled during the hook, which has now been reported.
+         */
+        private boolean exitHook() {
+            if (stateUpdater.compareAndSet(this, IN_HOOK, IDLE)) {
+                return true;
+            }
+            state = DONE;
+            notifyCancel();
+            return false;
+        }
+
+        @Override
+        public void onSuccess(@Nullable final StreamingHttpResponse result) {
+            if (stateUpdater.compareAndSet(this, IDLE, DONE)) {
+                try {
+                    delegate.onSuccess();
+                } catch (Throwable t) {
+                    logUnexpected("onSuccess", t);
+                }
+            }
+        }
+
+        @Override
+        public void onError(final Throwable throwable) {
+            if (stateUpdater.compareAndSet(this, IDLE, DONE)) {
+                try {
+                    delegate.onFailure(throwable);
+                } catch (Throwable t) {
+                    logUnexpected("onFailure", t);
+                }
+            }
+        }
+
+        @Override
+        public void cancel() {
+            for (;;) {
+                final int current = state;
+                if (current == IDLE) {
+                    if (stateUpdater.compareAndSet(this, IDLE, DONE)) {
+                        notifyCancel();
+                        return;
+                    }
+                } else if (current == IN_HOOK) {
+                    if (stateUpdater.compareAndSet(this, IN_HOOK, CANCEL_PENDING)) {
+                        return;
+                    }
+                } else {
+                    return;
+                }
+            }
+        }
+
+        private void notifyCancel() {
+            try {
+                delegate.onCancel();
+            } catch (Throwable t) {
+                logUnexpected("onCancel", t);
+            }
+        }
+
+        private void logUnexpected(final String method, final Throwable t) {
+            LOGGER.error("Unexpected exception from {}.{}. User-defined functions should not throw.",
+                    delegate, method, t);
         }
     }
 
