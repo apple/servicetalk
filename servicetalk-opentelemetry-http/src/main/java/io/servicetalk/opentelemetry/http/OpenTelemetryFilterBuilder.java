@@ -32,13 +32,23 @@ import static java.util.Collections.emptyList;
 import static java.util.Collections.unmodifiableList;
 import static java.util.Objects.requireNonNull;
 
-@SuppressWarnings("PMD.PublicMemberInNonPublicType") // public methods are exposed via public subclasses
-abstract class OpenTelemetryFilterBuilder<T extends OpenTelemetryFilterBuilder<T>> {
+/**
+ * Base class of the builders for the OpenTelemetry HTTP filters.
+ * <p>
+ * This class cannot be extended outside of this package. Use {@link OpenTelemetryHttpRequesterFilter.Builder} or
+ * {@link OpenTelemetryHttpServiceFilter.Builder}.
+ *
+ * @param <T> the type of the concrete builder
+ */
+public abstract class OpenTelemetryFilterBuilder<T extends OpenTelemetryFilterBuilder<T>> {
     List<String> capturedRequestHeaders = emptyList();
     List<String> capturedResponseHeaders = emptyList();
     boolean enableMetrics;
     @Nullable
     private OpenTelemetry openTelemetry;
+
+    OpenTelemetryFilterBuilder() {
+    }
 
     abstract T thisInstance();
 
@@ -103,7 +113,10 @@ abstract class OpenTelemetryFilterBuilder<T extends OpenTelemetryFilterBuilder<T
      * Returns the {@link OpenTelemetry} to use: the configured instance or, if there is none,
      * {@link GlobalOpenTelemetry#get()}.
      * <p>
-     * This must only be called when the filter is built, never when the builder is created.
+     * This must only be called when the filter is built, never when the builder is created. If no instance has been
+     * registered yet, {@link GlobalOpenTelemetry#get()} registers a no-op instance as the global one. A call when the
+     * builder is created could therefore lock the global to a no-op instance before the application registers its own,
+     * and the application's later {@link GlobalOpenTelemetry#set(OpenTelemetry)} would then fail.
      */
     final OpenTelemetry resolveOpenTelemetry() {
         final OpenTelemetry openTelemetry = this.openTelemetry;
