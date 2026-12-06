@@ -433,13 +433,12 @@ class DefaultHttpRequestMetaData extends AbstractHttpMetaData implements HttpReq
                     String value = valuesItr.next();
                     if (value != null) {
                         sb.append('=').append(encodeComponent(QUERY_VALUE, value, REQUEST_TARGET_CHARSET, true));
-                        while (valuesItr.hasNext()) {
-                            value = valuesItr.next();
-                            sb.append('&').append(encodedKey);
-                            if (value != null) {
-                                sb.append('=')
-                                        .append(encodeComponent(QUERY_VALUE, value, REQUEST_TARGET_CHARSET, true));
-                            }
+                    }
+                    while (valuesItr.hasNext()) {
+                        value = valuesItr.next();
+                        sb.append('&').append(encodedKey);
+                        if (value != null) {
+                            sb.append('=').append(encodeComponent(QUERY_VALUE, value, REQUEST_TARGET_CHARSET, true));
                         }
                     }
                 }

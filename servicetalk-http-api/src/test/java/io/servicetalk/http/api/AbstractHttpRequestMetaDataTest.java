@@ -769,6 +769,15 @@ public abstract class AbstractHttpRequestMetaDataTest<T extends HttpRequestMetaD
     }
 
     @Test
+    void queryMutationPreservesValuesAfterBareParameter() {
+        createFixture("/search?tag&tag=&tag=java%20netty#results");
+        fixture.addQueryParameter("limit", "10");
+
+        assertThat(fixture.requestTarget(), is("/search?tag&tag=&tag=java%20netty&limit=10#results"));
+        assertThat(fixture.queryParameters("tag"), contains(null, "", "java netty"));
+    }
+
+    @Test
     void testOneEmptyQueryParam() {
         createFixture("/foo?bar");
         assertEquals("/foo?bar", fixture.requestTarget());
