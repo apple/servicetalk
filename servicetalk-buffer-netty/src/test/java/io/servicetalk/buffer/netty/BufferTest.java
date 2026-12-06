@@ -23,11 +23,19 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.servicetalk.buffer.api.ReadOnlyBufferAllocators.DEFAULT_RO_ALLOCATOR;
 import static io.servicetalk.buffer.netty.BufferAllocators.PREFER_DIRECT_ALLOCATOR;
 import static io.servicetalk.buffer.netty.BufferAllocators.PREFER_HEAP_ALLOCATOR;
+import static io.servicetalk.buffer.netty.BufferUtils.newBufferFrom;
+import static io.servicetalk.buffer.netty.BufferUtils.toByteBuf;
+import static java.nio.ByteOrder.LITTLE_ENDIAN;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
@@ -37,6 +45,57 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class BufferTest {
     private static final byte[] BYTES = {1, 2, 3};
+
+    @Test
+    void equalBuffersFromDifferentAllocatorsCanBeUsedAsMapKeys() {
+        Buffer readOnly = DEFAULT_RO_ALLOCATOR.fromAscii("data");
+        Buffer netty = PREFER_HEAP_ALLOCATOR.fromAscii("data");
+        assertThat(readOnly, equalTo(netty));
+        assertThat(netty, equalTo(readOnly));
+
+        Map<Buffer, String> values = new HashMap<>();
+        values.put(readOnly, "cached");
+        assertThat(values.get(netty), is("cached"));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}]: length={0}")
+    @ValueSource(ints = {0, 3, 4, 7, 8, 9, 16})
+    void equalsAndHashCodeMatchNettyForReadableBytes(int length) {
+        byte[] bytes = {1, -2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, -17, 18};
+        Buffer netty = PREFER_DIRECT_ALLOCATOR.newBuffer().writeBytes(bytes, 1, length);
+        Buffer readOnly = DEFAULT_RO_ALLOCATOR.wrap(bytes.clone()).readerIndex(1).writerIndex(1 + length);
+        Buffer littleEndian = DEFAULT_RO_ALLOCATOR.wrap(ByteBuffer.wrap(bytes).order(LITTLE_ENDIAN))
+                .readerIndex(1).writerIndex(1 + length);
+
+        assertThat(readOnly.hashCode(), is(netty.hashCode()));
+        assertThat(littleEndian.hashCode(), is(netty.hashCode()));
+        assertThat(readOnly, equalTo(littleEndian));
+        assertThat(littleEndian, equalTo(readOnly));
+        assertThat(littleEndian, equalTo(netty));
+        assertThat(netty, equalTo(littleEndian));
+    }
+
+    @Test
+    void equalsDistinguishesReversedBytesAcrossByteOrders() {
+        Buffer littleEndian = DEFAULT_RO_ALLOCATOR.wrap(ByteBuffer.wrap(new byte[] {1, 2, 3, 4, 5, 6, 7, 8})
+                .order(LITTLE_ENDIAN));
+        Buffer reversed = DEFAULT_RO_ALLOCATOR.wrap(new byte[] {8, 7, 6, 5, 4, 3, 2, 1});
+
+        assertThat(littleEndian, not(equalTo(reversed)));
+        assertThat(reversed, not(equalTo(littleEndian)));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation") // ByteBuf.order(ByteOrder) constructs a swapped buffer.
+    void equalsAndHashCodeMatchSwappedNettyBuffer() {
+        byte[] bytes = {1, 2, 3, 4, 5, 6, 7, 8};
+        Buffer readOnly = DEFAULT_RO_ALLOCATOR.wrap(bytes);
+        Buffer netty = newBufferFrom(toByteBuf(PREFER_HEAP_ALLOCATOR.wrap(bytes.clone())).order(LITTLE_ENDIAN));
+
+        assertThat(readOnly, equalTo(netty));
+        assertThat(netty, equalTo(readOnly));
+        assertThat(readOnly.hashCode(), is(netty.hashCode()));
+    }
 
     private static Stream<Named<Buffer>> buffers() {
         return Stream.of(
