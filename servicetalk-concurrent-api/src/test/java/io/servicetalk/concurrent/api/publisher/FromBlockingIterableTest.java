@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018-2019 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,6 +18,7 @@ package io.servicetalk.concurrent.api.publisher;
 import io.servicetalk.concurrent.api.Executor;
 import io.servicetalk.concurrent.api.Publisher;
 import io.servicetalk.concurrent.api.TestIterableToBlockingIterable;
+import io.servicetalk.concurrent.internal.DeliberateException;
 
 import org.junit.jupiter.api.Test;
 
@@ -31,7 +32,9 @@ import static io.servicetalk.concurrent.internal.DeliberateException.DELIBERATE_
 import static java.util.Arrays.asList;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.sameInstance;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FromBlockingIterableTest extends FromInMemoryPublisherAbstractTest {
@@ -79,6 +82,25 @@ class FromBlockingIterableTest extends FromInMemoryPublisherAbstractTest {
         subscriber.awaitSubscription().request(1);
         assertThat(subscriber.awaitOnError(), sameInstance(DELIBERATE_EXCEPTION));
         assertTrue(cancelled.get());
+    }
+
+    @Test
+    void requestDeliversIterationErrorWhenClosingAlsoFails() {
+        DeliberateException iterationError = new DeliberateException();
+        AtomicBoolean closeAttempted = new AtomicBoolean();
+        InMemorySource source = newSource(1, (timeout, unit) -> {
+            throw iterationError;
+        }, (timeout, unit) -> { }, () -> {
+            closeAttempted.set(true);
+            throw DELIBERATE_EXCEPTION;
+        });
+        toSource(source.publisher()).subscribe(subscriber);
+
+        assertDoesNotThrow(() -> subscriber.awaitSubscription().request(1));
+        Throwable deliveredError = subscriber.awaitOnError();
+        assertThat(deliveredError, sameInstance(iterationError));
+        assertThat(deliveredError.getSuppressed().length, is(0));
+        assertThat(closeAttempted.get(), is(true));
     }
 
     @Test
