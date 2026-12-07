@@ -22,6 +22,7 @@ import io.servicetalk.concurrent.api.Single;
 import io.servicetalk.context.api.ContextMap;
 import io.servicetalk.http.api.BlockingHttpClient;
 import io.servicetalk.http.api.FilterableStreamingHttpClient;
+import io.servicetalk.http.api.HttpClient;
 import io.servicetalk.http.api.HttpExecutionStrategies;
 import io.servicetalk.http.api.HttpResponse;
 import io.servicetalk.http.api.SingleAddressHttpClientBuilder;
@@ -33,7 +34,6 @@ import io.servicetalk.http.api.StreamingHttpResponse;
 import io.servicetalk.transport.api.HostAndPort;
 import io.servicetalk.transport.api.ServerContext;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -65,29 +65,41 @@ class HttpClientAsyncContextTest {
         contextPreservedOverFilterBoundaries(useImmediate);
     }
 
-    @Test
-    void blockingRequestSharesContextWithResponsePayload() throws Exception {
+    @ParameterizedTest(name = "{displayName} [{index}] blocking={0}")
+    @ValueSource(booleans = {true, false})
+    void requestSharesContextWithResponsePayload(boolean blocking) throws Exception {
         String content = "response";
         try (ServerContext serverContext = HttpServers.forAddress(localAddress(0))
                 .listenAndAwait((ctx, request, responseFactory) ->
-                        succeeded(responseFactory.ok().payloadBody(content, textSerializerUtf8())));
-             BlockingHttpClient client = HttpClients.forSingleAddress(serverHostAndPort(serverContext))
-                     .appendClientFilter(delegate -> new StreamingHttpClientFilter(delegate) {
-                         @Override
-                         protected Single<StreamingHttpResponse> request(final StreamingHttpRequester requester,
-                                                                         final StreamingHttpRequest request) {
-                             return requester.request(request).map(response -> {
-                                 ContextMap responseContext = AsyncContext.context();
-                                 return response.transformPayloadBody(payload -> payload.beforeOnNext(ignored ->
-                                         assertSame(responseContext, AsyncContext.context())));
-                             });
-                         }
-                     })
-                     .buildBlocking()) {
-            HttpResponse response = client.request(client.get("/"));
-            assertEquals(OK, response.status());
-            assertEquals(content, response.payloadBody(textSerializerUtf8()));
+                        succeeded(responseFactory.ok().payloadBody(content, textSerializerUtf8())))) {
+            SingleAddressHttpClientBuilder<HostAndPort, InetSocketAddress> clientBuilder = HttpClients
+                    .forSingleAddress(serverHostAndPort(serverContext))
+                    .appendClientFilter(delegate -> new StreamingHttpClientFilter(delegate) {
+                        @Override
+                        protected Single<StreamingHttpResponse> request(final StreamingHttpRequester requester,
+                                                                        final StreamingHttpRequest request) {
+                            return requester.request(request).map(response -> {
+                                ContextMap responseContext = AsyncContext.context();
+                                return response.transformPayloadBody(payload -> payload.beforeOnNext(ignored ->
+                                        assertSame(responseContext, AsyncContext.context())));
+                            });
+                        }
+                    });
+            if (blocking) {
+                try (BlockingHttpClient client = clientBuilder.buildBlocking()) {
+                    assertAggregatedResponse(client.request(client.get("/")), content);
+                }
+            } else {
+                try (HttpClient client = clientBuilder.build()) {
+                    assertAggregatedResponse(client.request(client.get("/")).toFuture().get(), content);
+                }
+            }
         }
+    }
+
+    private static void assertAggregatedResponse(HttpResponse response, String content) {
+        assertEquals(OK, response.status());
+        assertEquals(content, response.payloadBody(textSerializerUtf8()));
     }
 
     private static void contextPreservedOverFilterBoundaries(boolean useImmediate) throws Exception {
