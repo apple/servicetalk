@@ -21,6 +21,7 @@ import io.servicetalk.concurrent.CompletableSource.Processor;
 import io.servicetalk.concurrent.api.Completable;
 import io.servicetalk.concurrent.api.CompositeCloseable;
 import io.servicetalk.concurrent.api.Executors;
+import io.servicetalk.http.api.DefaultHttpExecutionContext;
 import io.servicetalk.http.api.DefaultHttpHeadersFactory;
 import io.servicetalk.http.api.DefaultStreamingHttpRequestResponseFactory;
 import io.servicetalk.http.api.EmptyHttpHeaders;
@@ -43,9 +44,11 @@ import io.servicetalk.transport.netty.internal.CloseHandler;
 import io.servicetalk.transport.netty.internal.DefaultNettyConnection;
 import io.servicetalk.transport.netty.internal.DefaultNettyConnection.CancelWriteUserEvent;
 import io.servicetalk.transport.netty.internal.DefaultNettyConnection.ContinueUserEvent;
+import io.servicetalk.transport.netty.internal.EmbeddedDuplexChannel;
 import io.servicetalk.transport.netty.internal.ExecutionContextExtension;
 import io.servicetalk.transport.netty.internal.NettyConnection;
 import io.servicetalk.transport.netty.internal.NoopTransportObserver;
+import io.servicetalk.transport.netty.internal.NoopTransportObserver.NoopConnectionObserver;
 import io.servicetalk.utils.internal.IllegalCharacterException;
 
 import io.netty.buffer.ByteBuf;
@@ -53,6 +56,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelOutboundBuffer;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -89,6 +93,7 @@ import static io.servicetalk.concurrent.api.SourceAdapters.fromSource;
 import static io.servicetalk.concurrent.internal.DeliberateException.DELIBERATE_EXCEPTION;
 import static io.servicetalk.http.api.DefaultHttpHeadersFactory.INSTANCE;
 import static io.servicetalk.http.api.HttpExecutionStrategies.defaultStrategy;
+import static io.servicetalk.http.api.HttpExecutionStrategies.offloadNone;
 import static io.servicetalk.http.api.HttpHeaderNames.CONNECTION;
 import static io.servicetalk.http.api.HttpHeaderNames.CONTENT_LENGTH;
 import static io.servicetalk.http.api.HttpHeaderNames.EXPECT;
@@ -113,6 +118,7 @@ import static io.servicetalk.transport.netty.internal.AddressUtils.serverHostAnd
 import static io.servicetalk.transport.netty.internal.CloseHandler.UNSUPPORTED_PROTOCOL_CLOSE_HANDLER;
 import static io.servicetalk.transport.netty.internal.CloseHandler.forPipelinedRequestResponse;
 import static io.servicetalk.transport.netty.internal.FlushStrategies.defaultFlushStrategy;
+import static io.servicetalk.transport.netty.internal.NettyIoExecutors.fromNettyEventLoop;
 import static java.lang.Integer.toHexString;
 import static java.lang.String.valueOf;
 import static java.nio.charset.StandardCharsets.US_ASCII;
@@ -120,6 +126,10 @@ import static java.time.Duration.ofDays;
 import static java.util.Arrays.asList;
 import static java.util.Collections.singletonList;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -514,6 +524,13 @@ class HttpRequestEncoderTest extends HttpEncoderTest<HttpRequestMetaData> {
                                                 .andThen(channel2 -> channel2.pipeline()
                                                         .addLast(new ChannelInboundHandlerAdapter() {
                                                             @Override
+                                                            public void channelInactive(ChannelHandlerContext ctx) {
+                                                                // A reset can close the channel directly.
+                                                                ctx.fireChannelInactive();
+                                                                serverCloseTrigger.onComplete();
+                                                            }
+
+                                                            @Override
                                                             public void userEventTriggered(ChannelHandlerContext ctx,
                                                                                            Object evt) {
                                                                 // Propagate the user event in the pipeline before
@@ -528,14 +545,14 @@ class HttpRequestEncoderTest extends HttpEncoderTest<HttpRequestMetaData> {
                             },
                             NoopTransportObserver.INSTANCE).toFuture().get());
 
-            // The server needs to wait to close the conneciton until after the client has established the connection.
+            // Wait until the client has established the connection before resetting it.
             serverChannelLatch.await();
             Channel serverChannel = serverChannelRef.get();
             assertNotNull(serverChannel);
             assumeFalse(serverChannel instanceof NioSocketChannel,
                     "Windows doesn't emit ChannelInputShutdownReadComplete. Investigation Required.");
             ((SocketChannel) serverChannel).config().setSoLinger(0);
-            serverChannel.close(); // Close and send RST concurrently with client write
+            serverChannel.close();
 
             StreamingHttpRequest request = reqRespFactory.post("/closeme");
 
@@ -546,6 +563,48 @@ class HttpRequestEncoderTest extends HttpEncoderTest<HttpRequestMetaData> {
             CloseHandler closeHandler = closeHandlerRef.get();
             assertNotNull(closeHandler);
             verify(closeHandler, never()).protocolPayloadEndOutbound(any(), any());
+        }
+    }
+
+    @Test
+    void protocolPayloadEndOutboundNotSignalledWhenPartialPayloadFlushFails() throws Exception {
+        EmbeddedDuplexChannel channel = new EmbeddedDuplexChannel(false);
+        try {
+            CloseHandler closeHandler = spy(forPipelinedRequestResponse(true, channel.config()));
+            DefaultHttpExecutionContext executionContext = new DefaultHttpExecutionContext(allocator,
+                    fromNettyEventLoop(channel.eventLoop(), false), Executors.immediate(), offloadNone());
+            NettyConnection<Object, Object> connection = DefaultNettyConnection.<Object, Object>initChannel(channel,
+                    executionContext, closeHandler, defaultFlushStrategy(), 0L, null,
+                    ch -> ch.pipeline().addLast(new ChannelOutboundHandlerAdapter() {
+                        private int flushes;
+
+                        @Override
+                        public void flush(ChannelHandlerContext ctx) {
+                            // Flush the headers normally, then fail the first body buffer during its flush.
+                            if (++flushes == 2) {
+                                ChannelOutboundBuffer outbound = ctx.channel().unsafe().outboundBuffer();
+                                assertThat(ctx.channel().isActive(), is(true));
+                                assertThat(outbound, is(notNullValue()));
+                                outbound.addFlush();
+                                assertThat(((ByteBuf) outbound.current()).toString(US_ASCII), is("one"));
+                                assertThat(outbound.remove(DELIBERATE_EXCEPTION), is(true));
+                            } else {
+                                ctx.flush();
+                            }
+                        }
+                    }, new HttpRequestEncoder(new ArrayDeque<>(), new ArrayDeque<>(), 256, 256, closeHandler,
+                            DEFAULT_EXPECT_CONTINUE_TIMEOUT)), HTTP_1_1, NoopConnectionObserver.INSTANCE, true,
+                    __ -> false).toFuture().get();
+
+            HttpRequestMetaData request = newRequestMetaData(HTTP_1_1, POST, "/",
+                    INSTANCE.newHeaders().set(CONTENT_LENGTH, "6"));
+            Completable write = connection.write(from(request, allocator.fromAscii("one"), allocator.fromAscii("two"),
+                    EmptyHttpHeaders.INSTANCE));
+            ExecutionException error = assertThrows(ExecutionException.class, () -> write.toFuture().get());
+            assertThat(error.getCause(), is(sameInstance(DELIBERATE_EXCEPTION)));
+            verify(closeHandler, never()).protocolPayloadEndOutbound(any(), any());
+        } finally {
+            channel.finishAndReleaseAll();
         }
     }
 

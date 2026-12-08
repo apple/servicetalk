@@ -60,6 +60,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
+import java.nio.channels.ClosedChannelException;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -117,6 +118,7 @@ import static java.util.stream.Collectors.toSet;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -737,9 +739,8 @@ class RequestResponseCloseHandlerTest {
             assertThat(sChannel.isOutputShutdown(), is(false));
             assertThat(sChannel.isOpen(), is(true));
             writeUntilFailure(sChannel);
-            serverOutputShutdownLatch.await();
+            awaitShutdownOrClose(sChannel, serverOutputShutdownLatch);
             assertThat(sChannel.isOutputShutdown(), is(true));
-            assertThat(sChannel.isOpen(), is(true));
         }
 
         @Test
@@ -790,24 +791,22 @@ class RequestResponseCloseHandlerTest {
             assertThat(cChannel.isOutputShutdown(), is(false));
             assertThat(cChannel.isOpen(), is(true));
             writeUntilFailure(cChannel);
-            clientOutputShutdownLatch.await();
+            awaitShutdownOrClose(cChannel, clientOutputShutdownLatch);
             assertThat(cChannel.isOutputShutdown(), is(true));
-            assertThat(cChannel.isOpen(), is(true));
         }
 
-        private void writeUntilFailure(Channel channel) throws Exception {
-            channel.writeAndFlush(channel.alloc().buffer(1).writeZero(1)).sync(); // triggers RST
-            for (;;) {
-                try {
-                    // observes error
-                    channel.writeAndFlush(channel.alloc().buffer(1).writeZero(1)).sync();
-                } catch (Exception ignored) {
-                    break;
-                }
+        private void writeUntilFailure(Channel channel) throws InterruptedException {
+            while (channel.writeAndFlush(channel.alloc().buffer(1).writeZero(1)).await().isSuccess()) {
                 // macOS has been observed to write a TCP window probe after getting the first RST, and the peer may
                 // send multiple RSTs before the write attempt fails locally. So we back off a bit to wait for failure.
                 Thread.sleep(100);
             }
+        }
+
+        private void awaitShutdownOrClose(Channel channel, CountDownLatch shutdownLatch) throws InterruptedException {
+            // A reset can close the channel without firing the half-closure event.
+            channel.closeFuture().addListener(future -> shutdownLatch.countDown());
+            shutdownLatch.await();
         }
 
         // When making the posix setsockopt call, there's no difference in the way netty handles Darwin vs Linux return
@@ -863,21 +862,33 @@ class RequestResponseCloseHandlerTest {
         }
 
         @Test
-        void socketOptionsFailWhenServerRstCloses() throws InterruptedException {
+        void socketOptionsFailWhenServerRstCloses() throws Exception {
             sChannel.config().setSoLinger(0);
             sChannel.close();
-            clientInputShutdownLatch.await();
-            expectToFailIfNotOnLinux(() -> cChannel.config().setSoLinger(0));
+            checkSocketOptionsAfterServerReset();
         }
 
         @Test
-        void socketOptionsFailWhenServerRstClosesAndOutputShutdown() throws InterruptedException {
-            cChannel.shutdownOutput();
+        void socketOptionsFailWhenServerRstClosesAndOutputShutdown() throws Exception {
+            cChannel.shutdownOutput().sync();
+            clientOutputShutdownLatch.await();
             sChannel.config().setSoLinger(0);
             sChannel.close();
-            clientInputShutdownLatch.await();
-            clientOutputShutdownLatch.await();
-            expectToFailIfNotOnLinux(() -> cChannel.config().setSoLinger(0));
+            checkSocketOptionsAfterServerReset();
+        }
+
+        private void checkSocketOptionsAfterServerReset() throws Exception {
+            awaitShutdownOrClose(cChannel, clientInputShutdownLatch);
+            // Check options on the event loop after Netty finishes handling the reset.
+            cChannel.eventLoop().submit(() -> {
+                assertThat(cChannel.isInputShutdown(), is(true));
+                if (cChannel.isOpen()) {
+                    expectToFailIfNotOnLinux(() -> cChannel.config().setSoLinger(0));
+                } else {
+                    ChannelException e = assertThrows(ChannelException.class, () -> cChannel.config().setSoLinger(0));
+                    assertThat(e.getCause(), instanceOf(ClosedChannelException.class));
+                }
+            }).get();
         }
     }
 }
