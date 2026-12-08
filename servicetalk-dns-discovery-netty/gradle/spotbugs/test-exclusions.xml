@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  ~ Copyright © 2019 Apple Inc. and the ServiceTalk project authors
+  ~ Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
   ~
   ~ Licensed under the Apache License, Version 2.0 (the "License");
   ~ you may not use this file except in compliance with the License.
@@ -35,5 +35,10 @@
     <Class name="io.servicetalk.dns.discovery.netty.DnsTestUtils"/>
     <Method name="index"/>
     <Bug pattern="DMI_RANDOM_USED_ONLY_ONCE"/>
+  </Match>
+  <Match>
+    <Class name="io.servicetalk.dns.discovery.netty.DnsTestUtils$NettyIoExecutorWithTestTimer"/>
+    <Method name="asExecutor"/>
+    <Bug pattern="EI_EXPOSE_REP"/>
   </Match>
 </FindBugsFilter>
