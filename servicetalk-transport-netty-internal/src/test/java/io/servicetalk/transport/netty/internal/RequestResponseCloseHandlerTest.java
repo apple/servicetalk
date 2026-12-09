@@ -736,10 +736,10 @@ class RequestResponseCloseHandlerTest {
             assertThat(sChannel.isInputShutdown(), is(true));
             assertThat(sChannel.isOutputShutdown(), is(false));
             assertThat(sChannel.isOpen(), is(true));
+            countDownOnClose(sChannel, serverOutputShutdownLatch);
             writeUntilFailure(sChannel);
             serverOutputShutdownLatch.await();
             assertThat(sChannel.isOutputShutdown(), is(true));
-            assertThat(sChannel.isOpen(), is(true));
         }
 
         @Test
@@ -789,10 +789,20 @@ class RequestResponseCloseHandlerTest {
             assertThat(cChannel.isInputShutdown(), is(true));
             assertThat(cChannel.isOutputShutdown(), is(false));
             assertThat(cChannel.isOpen(), is(true));
+            countDownOnClose(cChannel, clientOutputShutdownLatch);
             writeUntilFailure(cChannel);
             clientOutputShutdownLatch.await();
             assertThat(cChannel.isOutputShutdown(), is(true));
-            assertThat(cChannel.isOpen(), is(true));
+        }
+
+        // Netty 4.2.22 and 4.1.142 close a half-closed channel when the connection is reset, instead of keeping it open
+        // and emitting the pending shutdown events.
+        private void countDownOnClose(Channel channel, CountDownLatch... latches) {
+            channel.closeFuture().addListener(__ -> {
+                for (CountDownLatch latch : latches) {
+                    latch.countDown();
+                }
+            });
         }
 
         private void writeUntilFailure(Channel channel) throws Exception {
@@ -817,7 +827,12 @@ class RequestResponseCloseHandlerTest {
         private void expectToFailIfNotOnLinux(Runnable call) {
             // TODO(scott) Windows doesn't propagate the exception. Some times an unhandled exception in pipeline.
             if (cChannel instanceof EpollSocketChannel || (!KQueue.isAvailable() && !Epoll.isAvailable())) {
-                call.run();
+                try {
+                    call.run();
+                } catch (ChannelException e) {
+                    // Netty 4.2.22 and 4.1.142 close the channel when the connection is reset.
+                    assertThat(cChannel.isOpen(), is(false));
+                }
             } else {
                 assertThrows(ChannelException.class, call::run);
             }
@@ -864,6 +879,7 @@ class RequestResponseCloseHandlerTest {
 
         @Test
         void socketOptionsFailWhenServerRstCloses() throws InterruptedException {
+            countDownOnClose(cChannel, clientInputShutdownLatch);
             sChannel.config().setSoLinger(0);
             sChannel.close();
             clientInputShutdownLatch.await();
@@ -872,6 +888,7 @@ class RequestResponseCloseHandlerTest {
 
         @Test
         void socketOptionsFailWhenServerRstClosesAndOutputShutdown() throws InterruptedException {
+            countDownOnClose(cChannel, clientInputShutdownLatch, clientOutputShutdownLatch);
             cChannel.shutdownOutput();
             sChannel.config().setSoLinger(0);
             sChannel.close();

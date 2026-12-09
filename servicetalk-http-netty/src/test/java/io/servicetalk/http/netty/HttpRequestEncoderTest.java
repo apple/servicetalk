@@ -514,6 +514,14 @@ class HttpRequestEncoderTest extends HttpEncoderTest<HttpRequestMetaData> {
                                                 .andThen(channel2 -> channel2.pipeline()
                                                         .addLast(new ChannelInboundHandlerAdapter() {
                                                             @Override
+                                                            public void channelInactive(ChannelHandlerContext ctx) {
+                                                                // Netty 4.2.22 and 4.1.142 close the channel on a
+                                                                // RST without ChannelInputShutdownReadComplete.
+                                                                ctx.fireChannelInactive();
+                                                                serverCloseTrigger.onComplete();
+                                                            }
+
+                                                            @Override
                                                             public void userEventTriggered(ChannelHandlerContext ctx,
                                                                                            Object evt) {
                                                                 // Propagate the user event in the pipeline before
