@@ -729,16 +729,16 @@ class RequestResponseCloseHandlerTest {
         }
 
         @Test
-        void clientCloseEmitsServerInputShutdownImmediatelyAndOutputAfterWriting() throws Exception {
+        void clientCloseEmitsServerInputShutdownImmediatelyAndClosesAfterWriting() throws Exception {
             cChannel.close().sync();
             serverInputShutdownReadCompleteLatch.await();
             serverInputShutdownLatch.await();
             assertThat(sChannel.isInputShutdown(), is(true));
             assertThat(sChannel.isOutputShutdown(), is(false));
             assertThat(sChannel.isOpen(), is(true));
-            countDownOnClose(sChannel, serverOutputShutdownLatch);
             writeUntilFailure(sChannel);
-            serverOutputShutdownLatch.await();
+            // A reset closes the channel instead of emitting ChannelOutputShutdownEvent.
+            sChannel.closeFuture().await();
             assertThat(sChannel.isOutputShutdown(), is(true));
         }
 
@@ -782,27 +782,17 @@ class RequestResponseCloseHandlerTest {
         }
 
         @Test
-        void serverCloseEmitsClientInputShutdownImmediatelyAndOutputAfterWriting() throws Exception {
+        void serverCloseEmitsClientInputShutdownImmediatelyAndClosesAfterWriting() throws Exception {
             sChannel.close().sync();
             clientInputShutdownReadCompleteLatch.await();
             clientInputShutdownLatch.await();
             assertThat(cChannel.isInputShutdown(), is(true));
             assertThat(cChannel.isOutputShutdown(), is(false));
             assertThat(cChannel.isOpen(), is(true));
-            countDownOnClose(cChannel, clientOutputShutdownLatch);
             writeUntilFailure(cChannel);
-            clientOutputShutdownLatch.await();
+            // A reset closes the channel instead of emitting ChannelOutputShutdownEvent.
+            cChannel.closeFuture().await();
             assertThat(cChannel.isOutputShutdown(), is(true));
-        }
-
-        // Netty 4.2.22 and 4.1.142 close a half-closed channel when the connection is reset, instead of keeping it open
-        // and emitting the pending shutdown events.
-        private void countDownOnClose(Channel channel, CountDownLatch... latches) {
-            channel.closeFuture().addListener(__ -> {
-                for (CountDownLatch latch : latches) {
-                    latch.countDown();
-                }
-            });
         }
 
         private void writeUntilFailure(Channel channel) throws Exception {
@@ -827,12 +817,7 @@ class RequestResponseCloseHandlerTest {
         private void expectToFailIfNotOnLinux(Runnable call) {
             // TODO(scott) Windows doesn't propagate the exception. Some times an unhandled exception in pipeline.
             if (cChannel instanceof EpollSocketChannel || (!KQueue.isAvailable() && !Epoll.isAvailable())) {
-                try {
-                    call.run();
-                } catch (ChannelException e) {
-                    // Netty 4.2.22 and 4.1.142 close the channel when the connection is reset.
-                    assertThat(cChannel.isOpen(), is(false));
-                }
+                call.run();
             } else {
                 assertThrows(ChannelException.class, call::run);
             }
@@ -879,22 +864,21 @@ class RequestResponseCloseHandlerTest {
 
         @Test
         void socketOptionsFailWhenServerRstCloses() throws InterruptedException {
-            countDownOnClose(cChannel, clientInputShutdownLatch);
+            assumeFalse(cChannel instanceof NioSocketChannel, "Only native transports close the channel on a reset.");
             sChannel.config().setSoLinger(0);
             sChannel.close();
-            clientInputShutdownLatch.await();
-            expectToFailIfNotOnLinux(() -> cChannel.config().setSoLinger(0));
+            cChannel.closeFuture().await();
+            assertThrows(ChannelException.class, () -> cChannel.config().setSoLinger(0));
         }
 
         @Test
         void socketOptionsFailWhenServerRstClosesAndOutputShutdown() throws InterruptedException {
-            countDownOnClose(cChannel, clientInputShutdownLatch, clientOutputShutdownLatch);
+            assumeFalse(cChannel instanceof NioSocketChannel, "Only native transports close the channel on a reset.");
             cChannel.shutdownOutput();
             sChannel.config().setSoLinger(0);
             sChannel.close();
-            clientInputShutdownLatch.await();
-            clientOutputShutdownLatch.await();
-            expectToFailIfNotOnLinux(() -> cChannel.config().setSoLinger(0));
+            cChannel.closeFuture().await();
+            assertThrows(ChannelException.class, () -> cChannel.config().setSoLinger(0));
         }
     }
 }
