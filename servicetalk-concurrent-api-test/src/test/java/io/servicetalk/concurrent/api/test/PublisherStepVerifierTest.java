@@ -538,6 +538,14 @@ class PublisherStepVerifierTest {
     }
 
     @Test
+    void thenCancelIgnoresSignalsFromPrecedingRequest() {
+        StepVerifiers.create(from("foo", "bar"))
+                .thenRequest(2)
+                .thenCancel()
+                .verify();
+    }
+
+    @Test
     void noSignalsAfterNextThenCancelSucceeds() {
         StepVerifiers.create(from("foo").concat(never()))
                 .expectNext("foo")

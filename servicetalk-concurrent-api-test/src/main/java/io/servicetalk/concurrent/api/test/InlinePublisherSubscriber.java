@@ -141,7 +141,6 @@ final class InlinePublisherSubscriber<T> implements Subscriber<T>, InlineVerifia
         PublisherEvent event = currEvent();
         if (event instanceof CancelEvent) {
             // The quiet period checks data and terminal signals, not the subscription required to cancel.
-            processSubscriptionAggregate();
             scheduleCancel((CancelEvent) event);
             return;
         }
@@ -213,7 +212,7 @@ final class InlinePublisherSubscriber<T> implements Subscriber<T>, InlineVerifia
             if (++currCount == ((OnNextExpectCountEvent) event).maxOnNext()) {
                 event = pollNextEvent();
             }
-        } else if (event != null && !(event instanceof CancelEvent)) {
+        } else if (event != null) {
             failVerification(new IllegalStateException("expected " + event.description() + ", actual onNext: " + t),
                     event);
         }
@@ -233,7 +232,7 @@ final class InlinePublisherSubscriber<T> implements Subscriber<T>, InlineVerifia
             } catch (Throwable cause) {
                 failVerification(cause, event);
             }
-        } else if (event != null && !(event instanceof CancelEvent)) {
+        } else if (event != null) {
             event = failVerification(new IllegalStateException("expected " + event.description() +
                     ", actual onError", t), event);
         }
@@ -253,7 +252,7 @@ final class InlinePublisherSubscriber<T> implements Subscriber<T>, InlineVerifia
             } catch (Throwable cause) {
                 failVerification(cause, event);
             }
-        } else if (event != null && !(event instanceof CancelEvent)) {
+        } else if (event != null) {
             event = failVerification(new IllegalStateException("expected " + event.description() +
                     ", actual onComplete"), event);
         }
@@ -339,7 +338,6 @@ final class InlinePublisherSubscriber<T> implements Subscriber<T>, InlineVerifia
                 addSubscriptionIndexRange(subscriptionBeginIndex, eventIndex);
                 processVerifyThreadAggregate(verifyThreadEvents);
                 if (subscription != null) {
-                    processSubscriptionAggregate();
                     scheduleCancel((CancelEvent) currEvent);
                 }
                 return currEvent;
@@ -402,6 +400,10 @@ final class InlinePublisherSubscriber<T> implements Subscriber<T>, InlineVerifia
 
     private void scheduleCancel(CancelEvent event) {
         assert subscription != null;
+        // No step is left to match later signals against, including those a synchronous source delivers from the
+        // requests below. eventIndex still points at the cancel, so externalTimeout() reports thenCancel().
+        currEvent = null;
+        processSubscriptionAggregate();
         verifyThreadProcessor.onNext(new VerifyThreadCancelEvent(event, subscription, noSignalsUntil));
     }
 
