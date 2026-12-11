@@ -189,8 +189,6 @@ abstract class AbstractBuffer implements Buffer {
 
     protected abstract int getIntNoBounds(int index);
 
-    protected abstract boolean isLittleEndian();
-
     @Override
     public final int getIntLE(int index) {
         checkIndex0(index, 4);
@@ -567,13 +565,9 @@ abstract class AbstractBuffer implements Buffer {
         int bStartIndex = that.readerIndex();
         final int longCount = readableBytes >>> 3;
         final int byteCount = readableBytes & 7;
-        // For other implementations use the explicitly little-endian accessor.
-        final boolean useExplicitOrder = !(that instanceof AbstractBuffer);
-        final boolean otherLittleEndian = useExplicitOrder || ((AbstractBuffer) that).isLittleEndian();
-        final boolean swap = isLittleEndian() != otherLittleEndian;
+        // Plain accessors follow the order of a swapped ByteBuf that a Netty-backed Buffer may wrap; LE ones don't.
         for (int i = longCount; i > 0; --i) {
-            final long value = useExplicitOrder ? that.getLongLE(bStartIndex) : that.getLong(bStartIndex);
-            if (getLong(aStartIndex) != (swap ? Long.reverseBytes(value) : value)) {
+            if (getLongLE(aStartIndex) != that.getLongLE(bStartIndex)) {
                 return false;
             }
             aStartIndex += 8;
@@ -600,10 +594,8 @@ abstract class AbstractBuffer implements Buffer {
         int hashCode = EMPTY_BUFFER_HASH_CODE;
         int arrayIndex = readerIndex;
         // Netty-backed Buffers use the same hash over big-endian integers and the remaining bytes.
-        final boolean littleEndian = isLittleEndian();
         for (int i = intCount; i > 0; --i) {
-            final int value = getInt(arrayIndex);
-            hashCode = 31 * hashCode + (littleEndian ? Integer.reverseBytes(value) : value);
+            hashCode = 31 * hashCode + getInt(arrayIndex);
             arrayIndex += 4;
         }
 

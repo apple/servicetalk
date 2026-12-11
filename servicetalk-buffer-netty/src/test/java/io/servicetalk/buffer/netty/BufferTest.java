@@ -69,6 +69,8 @@ class BufferTest {
 
         assertThat(readOnly.hashCode(), is(netty.hashCode()));
         assertThat(littleEndian.hashCode(), is(netty.hashCode()));
+        assertThat(readOnly, equalTo(netty));
+        assertThat(netty, equalTo(readOnly));
         assertThat(readOnly, equalTo(littleEndian));
         assertThat(littleEndian, equalTo(readOnly));
         assertThat(littleEndian, equalTo(netty));
