@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -26,6 +26,7 @@ import static io.servicetalk.concurrent.internal.FlowControlUtils.addWithOverflo
 import static io.servicetalk.concurrent.internal.SubscriberUtils.handleExceptionFromOnSubscribe;
 import static io.servicetalk.concurrent.internal.SubscriberUtils.isRequestNValid;
 import static io.servicetalk.concurrent.internal.SubscriberUtils.newExceptionForInvalidRequestN;
+import static io.servicetalk.concurrent.internal.SubscriberUtils.safeCancel;
 import static java.util.Objects.requireNonNull;
 
 final class FromIterablePublisher<T> extends AbstractSynchronousPublisher<T> {
@@ -123,7 +124,7 @@ final class FromIterablePublisher<T> extends AbstractSynchronousPublisher<T> {
         }
 
         private void sendOnError(Throwable cause) {
-            cancel();
+            safeCancel(this);
             try {
                 subscriber.onError(cause);
             } catch (Throwable t) {

@@ -736,10 +736,11 @@ class RequestResponseCloseHandlerTest {
             assertThat(sChannel.isInputShutdown(), is(true));
             assertThat(sChannel.isOutputShutdown(), is(false));
             assertThat(sChannel.isOpen(), is(true));
+            countDownOnClose(sChannel, serverOutputShutdownLatch);
             writeUntilFailure(sChannel);
+            // After a failed write the output is shut down, and the reset may or may not also close the channel.
             serverOutputShutdownLatch.await();
             assertThat(sChannel.isOutputShutdown(), is(true));
-            assertThat(sChannel.isOpen(), is(true));
         }
 
         @Test
@@ -789,10 +790,15 @@ class RequestResponseCloseHandlerTest {
             assertThat(cChannel.isInputShutdown(), is(true));
             assertThat(cChannel.isOutputShutdown(), is(false));
             assertThat(cChannel.isOpen(), is(true));
+            countDownOnClose(cChannel, clientOutputShutdownLatch);
             writeUntilFailure(cChannel);
+            // After a failed write the output is shut down, and the reset may or may not also close the channel.
             clientOutputShutdownLatch.await();
             assertThat(cChannel.isOutputShutdown(), is(true));
-            assertThat(cChannel.isOpen(), is(true));
+        }
+
+        private void countDownOnClose(Channel channel, CountDownLatch latch) {
+            channel.closeFuture().addListener(__ -> latch.countDown());
         }
 
         private void writeUntilFailure(Channel channel) throws Exception {
@@ -864,20 +870,21 @@ class RequestResponseCloseHandlerTest {
 
         @Test
         void socketOptionsFailWhenServerRstCloses() throws InterruptedException {
+            assumeFalse(cChannel instanceof NioSocketChannel, "Only native transports close the channel on a reset.");
             sChannel.config().setSoLinger(0);
             sChannel.close();
-            clientInputShutdownLatch.await();
-            expectToFailIfNotOnLinux(() -> cChannel.config().setSoLinger(0));
+            cChannel.closeFuture().await();
+            assertThrows(ChannelException.class, () -> cChannel.config().setSoLinger(0));
         }
 
         @Test
         void socketOptionsFailWhenServerRstClosesAndOutputShutdown() throws InterruptedException {
-            cChannel.shutdownOutput();
+            assumeFalse(cChannel instanceof NioSocketChannel, "Only native transports close the channel on a reset.");
+            cChannel.shutdownOutput().sync();
             sChannel.config().setSoLinger(0);
             sChannel.close();
-            clientInputShutdownLatch.await();
-            clientOutputShutdownLatch.await();
-            expectToFailIfNotOnLinux(() -> cChannel.config().setSoLinger(0));
+            cChannel.closeFuture().await();
+            assertThrows(ChannelException.class, () -> cChannel.config().setSoLinger(0));
         }
     }
 }
