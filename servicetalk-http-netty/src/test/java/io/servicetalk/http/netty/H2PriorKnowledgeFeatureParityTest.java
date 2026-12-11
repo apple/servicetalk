@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019-2021, 2026 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -1581,7 +1581,7 @@ class H2PriorKnowledgeFeatureParityTest {
     private static <T extends HttpMetaData> T addProhibitedHeaders(T metaData) {
         metaData.addHeader(CONNECTION, UPGRADE)
                 .addHeader(CONNECTION, CONNECTION_HEADER1 + "," + CONNECTION_HEADER2)
-                .addHeader(CONNECTION, CONNECTION_HEADER3 + ", " + CONNECTION_HEADER4)
+                .addHeader(CONNECTION, CONNECTION_HEADER3 + " \t, \t" + CONNECTION_HEADER4 + " \t")
                 .addHeader(CONNECTION_HEADER1, "foo")
                 .addHeader(CONNECTION_HEADER2, "bar")
                 .addHeader(CONNECTION_HEADER3, "baz")

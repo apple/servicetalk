@@ -1,5 +1,5 @@
 /*
- * Copyright © 2021, 2026 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2021-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -34,9 +34,11 @@ import java.util.stream.IntStream;
 import static io.netty.util.internal.PlatformDependent.hashCodeAscii;
 import static io.servicetalk.buffer.api.CharSequences.caseInsensitiveHashCode;
 import static io.servicetalk.http.api.HttpHeaderNames.ACCEPT_PATCH;
+import static io.servicetalk.http.api.HttpHeaderNames.CONNECTION;
 import static io.servicetalk.http.api.HttpHeaderNames.COOKIE;
 import static io.servicetalk.http.api.HttpHeaderNames.EXPIRES;
 import static io.servicetalk.http.netty.H2ToStH1Utils.h1HeadersSplitCookieCrumbs;
+import static io.servicetalk.http.netty.H2ToStH1Utils.h1HeadersToH2Headers;
 import static io.servicetalk.http.netty.H2ToStH1Utils.invalidPathReason;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.util.Arrays.asList;
@@ -56,6 +58,14 @@ class H2ToStH1UtilsTest {
     private static final HttpHeadersFactory H1_FACTORY = new DefaultHttpHeadersFactory(true, true, false,
             ARRAY_SIZE_HINT, 0);
     private static final HttpHeadersFactory H2_FACTORY = new H2HeadersFactory(true, true, false, ARRAY_SIZE_HINT, 0);
+
+    @Test
+    void h1HeadersToH2HeadersRemovesSingleConnectionOptionWithOws() {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(CONNECTION, " \tconn1 \t");
+        headers.add("conn1", "value");
+        assertThat(h1HeadersToH2Headers(headers).contains("conn1"), is(false));
+    }
 
     private static int bucketIndex(int hashCode) {
         return hashCode & (ARRAY_SIZE_HINT - 1);
