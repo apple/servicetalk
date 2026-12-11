@@ -1,5 +1,5 @@
 /*
- * Copyright © 2025 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2025-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,11 +18,13 @@ package io.servicetalk.opentelemetry.http;
 
 import io.servicetalk.concurrent.api.Publisher;
 import io.servicetalk.concurrent.api.Single;
+import io.servicetalk.grpc.api.GrpcClientBuilder;
 import io.servicetalk.grpc.api.GrpcServiceContext;
 import io.servicetalk.grpc.api.GrpcStatusCode;
 import io.servicetalk.grpc.api.GrpcStatusException;
 import io.servicetalk.grpc.netty.GrpcClients;
 import io.servicetalk.grpc.netty.GrpcServers;
+import io.servicetalk.transport.api.HostAndPort;
 import io.servicetalk.transport.api.ServerContext;
 
 import io.opentelemetry.api.common.AttributeKey;
@@ -47,6 +49,7 @@ import static io.opentelemetry.api.impl.InstrumentationUtil.suppressInstrumentat
 import static io.servicetalk.concurrent.api.Single.succeeded;
 import static io.servicetalk.concurrent.internal.DeliberateException.DELIBERATE_EXCEPTION;
 import static io.servicetalk.opentelemetry.http.AbstractOpenTelemetryFilter.INSTRUMENTATION_SCOPE_NAME;
+import static io.servicetalk.opentelemetry.http.TestUtils.awaitOutermostClientAndServerSpans;
 import static io.servicetalk.opentelemetry.http.TestUtils.awaitSpans;
 import static io.servicetalk.opentelemetry.http.TestUtils.sleep;
 import static io.servicetalk.transport.netty.internal.AddressUtils.localAddress;
@@ -229,7 +232,44 @@ class OpenTelemetryGrpcFilterTest {
                 ));
     }
 
+    @Test
+    void nestedRequesterFiltersProduceOneClientSpan() throws Exception {
+        // Distinct instances, each with its own Instrumenter, like a second library or agent would add.
+        setUp(false, builder -> builder
+                .appendClientFilter(new OpenTelemetryHttpRequesterFilter.Builder()
+                        .openTelemetry(otelTesting.getOpenTelemetry()).componentName("outer").build())
+                .appendClientFilter(new OpenTelemetryHttpRequesterFilter.Builder()
+                        .openTelemetry(otelTesting.getOpenTelemetry()).componentName("inner").build()));
+
+        client.asBlockingClient().test(newRequest());
+        awaitOutermostClientAndServerSpans(otelTesting);
+
+        assertThat(otelTesting.getSpans()).hasSize(2);
+        // The span of the outermost filter is the one that is kept, and the server span continues from it.
+        assertThat(findSpanByKind(SpanKind.CLIENT).getAttributes().get(AttributeKey.stringKey("peer.service")))
+                .isEqualTo("outer");
+        assertThat(findSpanByKind(SpanKind.SERVER).getParentSpanId())
+                .isEqualTo(findSpanByKind(SpanKind.CLIENT).getSpanId());
+    }
+
     private void setUp(boolean error, ClientFilterPosition clientFilterPosition) throws Exception {
+        OpenTelemetryHttpRequesterFilter clientFilter = new OpenTelemetryHttpRequesterFilter.Builder()
+                .openTelemetry(otelTesting.getOpenTelemetry())
+                .componentName("test-client")
+                .build();
+        setUp(error, builder -> {
+            if (clientFilterPosition != ClientFilterPosition.CONNECTION) {
+                builder.appendClientFilter(clientFilter);
+            }
+            if (clientFilterPosition == ClientFilterPosition.CONNECTION ||
+                    clientFilterPosition == ClientFilterPosition.BOTH) {
+                builder.appendConnectionFilter(clientFilter);
+            }
+        });
+    }
+
+    private void setUp(boolean error, GrpcClientBuilder.HttpInitializer<HostAndPort, InetSocketAddress> initializer)
+            throws Exception {
         // Create gRPC server with unified OpenTelemetry HTTP service filter
         // The filter will automatically detect gRPC requests and handle them appropriately
         serverContext = GrpcServers.forAddress(localAddress(0))
@@ -241,19 +281,8 @@ class OpenTelemetryGrpcFilterTest {
 
         // Create gRPC client with unified OpenTelemetry HTTP requester filter
         // The filter will automatically detect gRPC requests and handle them appropriately
-        OpenTelemetryHttpRequesterFilter clientFilter = new OpenTelemetryHttpRequesterFilter.Builder()
-                .openTelemetry(otelTesting.getOpenTelemetry())
-                .componentName("test-client")
-                .build();
         client = GrpcClients.forAddress(serverHostAndPort(serverContext))
-                .initializeHttp(builder -> {
-                    if (clientFilterPosition != ClientFilterPosition.CONNECTION) {
-                        builder.appendClientFilter(clientFilter);
-                    }
-                    if (clientFilterPosition != ClientFilterPosition.LOGICAL) {
-                        builder.appendConnectionFilter(clientFilter);
-                    }
-                })
+                .initializeHttp(initializer)
                 .build(new Tester.ClientFactory());
     }
 

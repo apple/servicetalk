@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018-2019 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -39,6 +39,7 @@ import java.nio.charset.Charset;
 import static io.servicetalk.buffer.api.EmptyBuffer.EMPTY_BUFFER;
 import static java.nio.ByteBuffer.allocate;
 import static java.nio.ByteBuffer.allocateDirect;
+import static java.nio.ByteOrder.LITTLE_ENDIAN;
 
 final class ReadOnlyByteBuffer extends AbstractBuffer {
     private final ByteBuffer buffer;
@@ -96,6 +97,11 @@ final class ReadOnlyByteBuffer extends AbstractBuffer {
     @Override
     protected int getIntNoBounds(int index) {
         return buffer.getInt(index);
+    }
+
+    @Override
+    protected boolean isLittleEndian() {
+        return buffer.order() == LITTLE_ENDIAN;
     }
 
     @Override

@@ -241,6 +241,12 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
     protected abstract void handlePartialInitialLine(ChannelHandlerContext ctx, ByteBuf buffer);
 
     /**
+     * Invoked on the first byte of a new message after skipping preface control characters, before the initial line is
+     * parsed. Throwing a {@link DecoderException} rejects the message and leaves the input unconsumed.
+     */
+    protected abstract void onMessageBegin();
+
+    /**
      * Create a new {@link HttpMetaData} because a new request/response
      * <a href="https://tools.ietf.org/html/rfc7230.html#section-3.1">start line</a> has been parsed.
      *
@@ -265,6 +271,8 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
                 if (!skipControlCharacters(buffer)) {
                     return;
                 }
+                // Before the state change, so if it throws, a later decode with the same bytes throws again.
+                onMessageBegin();
                 currentState = State.READ_INITIAL;
             }
             // fallthrough to the next state
@@ -917,7 +925,6 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
      */
     @SuppressWarnings("PMD.ExceptionAsFlowControl")
     static int getChunkSize(String hex) {
-        hex = hex.trim();
         for (int i = 0; i < hex.length(); ++i) {
             char c = hex.charAt(i);
             if (c == ';' || isWhitespace(c) || isISOControl(c)) {
@@ -926,6 +933,13 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
             }
         }
         try {
+            // chunk-size = 1*HEXDIG (RFC 9112, section 7.1), but parseUnsignedLong also accepts a leading '+'.
+            // Reject anything else up front, as we do for a signed content-length: if we read "+0" or " 0" as the
+            // last chunk and a proxy in front of us does not, the two disagree on where the message ends (request
+            // smuggling).
+            if (hex.isEmpty() || Character.digit(hex.charAt(0), 16) < 0) {
+                throw new NumberFormatException("chunk-size must start with a HEXDIG");
+            }
             final long value = parseUnsignedLong(hex, 16);
             if (value < 0 || value > Integer.MAX_VALUE) {
                 throw new NumberFormatException("Chunk size " + Long.toUnsignedString(value)
@@ -958,7 +972,8 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
         }
         final long longLFIndex = findCRLF(buffer, cumulationIndex, maxLineSize, parsingLine, allowLFWithoutCR);
         if (longLFIndex < 0) {
-            cumulationIndex = min(buffer.writerIndex(), cumulationIndex + maxLineSize);
+            // findCRLF scanned up to writerIndex, otherwise it would have thrown. Resume from there on the next read.
+            cumulationIndex = buffer.writerIndex();
         } else {
             cumulationIndex = crlfIndex(longLFIndex);
             ++parsingLine;
@@ -967,11 +982,11 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
     }
 
     /**
-     * find the next occurrence of CRLF in the buffer beginning at startIndex and looking no further than maxLineSize or
-     * the written portion of the buffer.
+     * find the next occurrence of CRLF in the buffer beginning at startIndex and looking no further than maxLineSize
+     * bytes from the start of the line ({@link ByteBuf#readerIndex()}) or the written portion of the buffer.
      *
-     * @param buffer source buffer
-     * @param startIndex initial scanning index
+     * @param buffer source buffer, its {@link ByteBuf#readerIndex()} must point to the start of the line
+     * @param startIndex initial scanning index, bytes between the start of the line and this index have no LF
      * @param maxLineSize maximum length of a line
      * @param parsingLine line count for error messages.
      * @param allowLFWithoutCR allow a LF without a proceeding CR to signify "end of line".
@@ -981,38 +996,39 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
      *     <li>Use {@link #crlfIndex(long)} to extract the offset of the [CR]?LF and {@link #crlfBeforeIndex(long)}
      *     to get the index immediately preceding the [CR]?LF</li>
      * </ul>
-     * @throws DecoderException if no LF or found in buffer
+     * @throws DecoderException if a LF without a preceding CR is found and {@code allowLFWithoutCR} is {@code false}
      * @throws TooLongFrameException if the line exceeds the permitted maximum
      */
-    private static long findCRLF(final ByteBuf buffer, int startIndex, final int maxLineSize, final int parsingLine,
-                                final boolean allowLFWithoutCR) {
-        final int maxToIndex = addWithOverflowProtection(startIndex, maxLineSize);
-        for (;;) {
-            final int toIndex = min(buffer.writerIndex(), maxToIndex);
-            final int lfIndex = findLF(buffer, startIndex, toIndex);
-            final boolean foundCR;
-            if (lfIndex == -1) {
-                if (toIndex - startIndex == maxLineSize) {
-                    throw new TooLongFrameException("Could not find CRLF (0x0d0a) within " + maxLineSize +
-                            " bytes, while parsing line #" + parsingLine);
-                }
-                return -2;
-            } else if (lfIndex == buffer.readerIndex()) {
-                if (allowLFWithoutCR) {
-                    return ((long) lfIndex) << 32 | lfIndex;
-                }
-                buffer.skipBytes(1);
-                ++startIndex;
-            } else if ((foundCR = buffer.getByte(lfIndex - 1) == CR) || allowLFWithoutCR) {
-                return foundCR ? ((long) lfIndex - 1) << 32 | lfIndex : ((long) lfIndex) << 32 | lfIndex;
-            } else if (lfIndex != maxToIndex) {
-                throw new DecoderException("Found LF (0x0a) but no CR (0x0d) before, while parsing line #" +
-                        parsingLine);
-            } else {
-                throw new TooLongFrameException("An HTTP line " + parsingLine + " is larger than " + maxLineSize +
-                        " bytes");
+    private static long findCRLF(final ByteBuf buffer, final int startIndex, final int maxLineSize,
+                                 final int parsingLine, final boolean allowLFWithoutCR) {
+        // A line can arrive across many reads; startIndex only skips what earlier reads already scanned.
+        final int lineStart = buffer.readerIndex();
+        final int maxToIndex = addWithOverflowProtection(lineStart, maxLineSize);
+        final int toIndex = min(buffer.writerIndex(), maxToIndex);
+        final int lfIndex = findLF(buffer, startIndex, toIndex);
+        final boolean foundCR;
+        if (lfIndex == -1) {
+            if (toIndex - lineStart == maxLineSize) {
+                throw new TooLongFrameException("Could not find CRLF (0x0d0a) within " + maxLineSize +
+                        " bytes, while parsing line #" + parsingLine);
             }
+            return -2;
+        } else if (lfIndex == lineStart) {
+            // An LF at readerIndex is the first byte of this line, so there is no CR before it. The previous byte
+            // belongs to already-consumed data (e.g. chunk-data ending in CR) and must not count as this line's CR.
+            if (allowLFWithoutCR) {
+                return ((long) lfIndex) << 32 | lfIndex;
+            }
+            throw bareLF(parsingLine);
+        } else if ((foundCR = buffer.getByte(lfIndex - 1) == CR) || allowLFWithoutCR) {
+            return foundCR ? ((long) lfIndex - 1) << 32 | lfIndex : ((long) lfIndex) << 32 | lfIndex;
+        } else {
+            throw bareLF(parsingLine);
         }
+    }
+
+    private static DecoderException bareLF(final int parsingLine) {
+        return new DecoderException("Found LF (0x0a) but no CR (0x0d) before, while parsing line #" + parsingLine);
     }
 
     private static int crlfIndex(long index) {
