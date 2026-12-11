@@ -39,14 +39,14 @@ import java.nio.charset.Charset;
 import static io.servicetalk.buffer.api.EmptyBuffer.EMPTY_BUFFER;
 import static java.nio.ByteBuffer.allocate;
 import static java.nio.ByteBuffer.allocateDirect;
-import static java.nio.ByteOrder.LITTLE_ENDIAN;
+import static java.nio.ByteOrder.BIG_ENDIAN;
 
 final class ReadOnlyByteBuffer extends AbstractBuffer {
     private final ByteBuffer buffer;
 
     ReadOnlyByteBuffer(ByteBuffer buffer) {
         super(0, buffer.remaining());
-        this.buffer = sliceAndPreserveOrder(buffer);
+        this.buffer = buffer.slice().order(BIG_ENDIAN);
     }
 
     @Override
@@ -97,11 +97,6 @@ final class ReadOnlyByteBuffer extends AbstractBuffer {
     @Override
     protected int getIntNoBounds(int index) {
         return buffer.getInt(index);
-    }
-
-    @Override
-    protected boolean isLittleEndian() {
-        return buffer.order() == LITTLE_ENDIAN;
     }
 
     @Override
@@ -430,13 +425,7 @@ final class ReadOnlyByteBuffer extends AbstractBuffer {
     private ByteBuffer sliceByteBuffer0(int index, int length) {
         ByteBuffer duplicate = buffer.duplicate();
         duplicate.position(index).limit(index + length);
-        return sliceAndPreserveOrder(duplicate);
-    }
-
-    // ByteBuffer.slice() drops the source's byte order (always returns BIG_ENDIAN). Restore it so LE-source buffers
-    // keep reading LE after a slice.
-    private static ByteBuffer sliceAndPreserveOrder(ByteBuffer buffer) {
-        return buffer.slice().order(buffer.order());
+        return duplicate.slice();
     }
 
     @Override

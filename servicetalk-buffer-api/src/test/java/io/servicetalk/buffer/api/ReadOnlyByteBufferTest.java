@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018, 2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,14 +17,20 @@ package io.servicetalk.buffer.api;
 
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 import static io.servicetalk.buffer.api.ReadOnlyBufferAllocators.PREFER_DIRECT_RO_ALLOCATOR;
 import static io.servicetalk.buffer.api.ReadOnlyBufferAllocators.PREFER_HEAP_RO_ALLOCATOR;
+import static java.nio.ByteBuffer.allocate;
 import static java.nio.ByteBuffer.allocateDirect;
+import static java.nio.ByteOrder.BIG_ENDIAN;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -81,16 +87,38 @@ class ReadOnlyByteBufferTest {
         assertEquals(0xf234, buffer1.getUnsignedShort(buffer1.readerIndex() + 2));
     }
 
-    @ParameterizedTest
-    @MethodSource("allocators")
-    void sliceOfLittleEndianBufferPreservesOrder(BufferAllocator allocator) {
-        ByteBuffer src = ByteBuffer.allocate(4).order(LITTLE_ENDIAN)
-                .putShort((short) 0x1234).putShort((short) 0x5678);
-        src.flip();
-        Buffer buffer = allocator.wrap(src).slice(2, 2);
-        // With LE preserved: 0x5678 stored as bytes 0x78 0x56, so getShortLE() reads 0x5678.
-        // If order were dropped to BE, we'd read 0x7856 instead.
-        assertEquals((short) 0x5678, buffer.getShortLE(0));
+    private static Stream<Arguments> littleEndianViews() {
+        List<Named<UnaryOperator<Buffer>>> views = Arrays.asList(
+                view("root", buffer -> buffer.skipBytes(1)),
+                view("slice", buffer -> buffer.slice(1, 8)),
+                view("readSlice", buffer -> buffer.duplicate().skipBytes(1).readSlice(8)),
+                view("duplicate", buffer -> buffer.duplicate().skipBytes(1)),
+                view("copy", buffer -> buffer.copy(1, 8)));
+        return Stream.of("heap", "direct")
+                .flatMap(source -> views.stream().map(view -> Arguments.of(source, view)));
+    }
+
+    private static Named<UnaryOperator<Buffer>> view(String name, UnaryOperator<Buffer> view) {
+        return Named.of(name, view);
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}]: source={0}, view={1}")
+    @MethodSource("littleEndianViews")
+    void wrapLittleEndianByteBufferReadsBigEndian(String source, UnaryOperator<Buffer> view) {
+        ByteBuffer src = ("direct".equals(source) ? allocateDirect(9) : allocate(9)).order(LITTLE_ENDIAN);
+        src.put(new byte[] {0, 1, 2, 3, 4, 5, 6, 7, 8}).flip();
+        Buffer buffer = view.apply(PREFER_HEAP_RO_ALLOCATOR.wrap(src));
+        int index = buffer.readerIndex();
+
+        assertEquals((short) 0x0102, buffer.getShort(index));
+        assertEquals((short) 0x0201, buffer.getShortLE(index));
+        assertEquals(0x010203, buffer.getMedium(index));
+        assertEquals(0x030201, buffer.getMediumLE(index));
+        assertEquals(0x01020304, buffer.getInt(index));
+        assertEquals(0x04030201, buffer.getIntLE(index));
+        assertEquals(0x0102030405060708L, buffer.getLong(index));
+        assertEquals(0x0807060504030201L, buffer.getLongLE(index));
+        assertEquals(BIG_ENDIAN, buffer.toNioBuffer().order());
     }
 
     @ParameterizedTest
