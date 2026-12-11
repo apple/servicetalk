@@ -294,8 +294,14 @@ NOTE: It's a good practise to introduce metrics in your application to get visib
 IMPORTANT: Retrying is both beneficial and dangerous at the same time. Applications that are experiencing overloads
 may degrade faster due to a retry storm. You should aim to keep the retry attempts low.
 
-This topic has good potential for improvements. An optimal behavior would be to adaptively learn from the frequency
-of rejections and retries, and stop retrying when things are not looking like a retry will be beneficial.
+A retry budget limits retries across requests rather than per request: when many requests fail, only a fraction of
+them is retried. Configure one with `RetryingHttpRequesterFilter.Builder#retryBudget`; for a budget per host of a
+multi-address client, add the filter in the client's initializer with a new budget for each host.
+`RetryBudgets.tokenBucket()` provides a token bucket, and `RetryBudget` can be implemented for other algorithms. A denied
+retry fails the request with the failure that triggered it, and calls `RetryCallbacks#retryDenied`.
+
+* link:{source-root}/servicetalk-examples/http/retry/src/main/java/io/servicetalk/examples/http/retry/RetryBudgetClient.java[Retry budget example]
+* link:{source-root}/servicetalk-examples/http/retry/src/main/java/io/servicetalk/examples/http/retry/RetryBudgetUrlClient.java[Retry budget per host example]
 
 === Circuit Breakers
 
