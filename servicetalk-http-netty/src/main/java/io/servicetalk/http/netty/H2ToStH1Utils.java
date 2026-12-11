@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019, 2026 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -212,26 +212,27 @@ final class H2ToStH1Utils {
 
         // H2 doesn't support connection headers, so remove each one, and the headers corresponding to the
         // connection value.
-        // https://tools.ietf.org/html/rfc7540#section-8.1.2.2
+        // https://www.rfc-editor.org/rfc/rfc9113#section-8.2.2
         Iterator<? extends CharSequence> connectionItr = h1Headers.valuesIterator(CONNECTION);
         if (connectionItr.hasNext()) {
             do {
                 CharSequence connectionHeader = connectionItr.next();
                 connectionItr.remove();
-                int i = indexOf(connectionHeader, ',', 0);
-                if (i != -1) {
-                    int start = 0;
-                    do {
-                        h1Headers.remove(connectionHeader.subSequence(start, i));
-                        start = i + 1;
-                        // Skip OWS
-                        if (start < connectionHeader.length() && connectionHeader.charAt(start) == ' ') {
+                int start = 0;
+                for (int i = 0; i <= connectionHeader.length(); ++i) {
+                    if (i == connectionHeader.length() || connectionHeader.charAt(i) == ',') {
+                        int end = i;
+                        while (start < end && isOWSChar(connectionHeader.charAt(start))) {
                             ++start;
                         }
-                    } while (start < connectionHeader.length() && (i = indexOf(connectionHeader, ',', start)) != -1);
-                    h1Headers.remove(connectionHeader.subSequence(start, connectionHeader.length()));
-                } else {
-                    h1Headers.remove(connectionHeader);
+                        while (end > start && isOWSChar(connectionHeader.charAt(end - 1))) {
+                            --end;
+                        }
+                        if (start < end) {
+                            h1Headers.remove(connectionHeader.subSequence(start, end));
+                        }
+                        start = i + 1;
+                    }
                 }
             } while (connectionItr.hasNext());
         }
@@ -290,5 +291,9 @@ final class H2ToStH1Utils {
         // validateNames=false: on this outbound path the names were already validated at the HTTP API layer when
         // they were added to h1Headers (HeaderUtils.validateToken), so ServiceTalkHttp2Headers must not re-validate.
         return new ServiceTalkHttp2Headers(h1Headers, true, false, false);
+    }
+
+    private static boolean isOWSChar(char value) {
+        return value == ' ' || value == '\t';
     }
 }
