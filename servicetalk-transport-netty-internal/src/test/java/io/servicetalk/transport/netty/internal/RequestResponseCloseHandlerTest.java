@@ -729,16 +729,17 @@ class RequestResponseCloseHandlerTest {
         }
 
         @Test
-        void clientCloseEmitsServerInputShutdownImmediatelyAndClosesAfterWriting() throws Exception {
+        void clientCloseEmitsServerInputShutdownImmediatelyAndOutputAfterWriting() throws Exception {
             cChannel.close().sync();
             serverInputShutdownReadCompleteLatch.await();
             serverInputShutdownLatch.await();
             assertThat(sChannel.isInputShutdown(), is(true));
             assertThat(sChannel.isOutputShutdown(), is(false));
             assertThat(sChannel.isOpen(), is(true));
+            countDownOnClose(sChannel, serverOutputShutdownLatch);
             writeUntilFailure(sChannel);
-            // A reset closes the channel instead of emitting ChannelOutputShutdownEvent.
-            sChannel.closeFuture().await();
+            // After a failed write the output is shut down, and the reset may or may not also close the channel.
+            serverOutputShutdownLatch.await();
             assertThat(sChannel.isOutputShutdown(), is(true));
         }
 
@@ -782,17 +783,22 @@ class RequestResponseCloseHandlerTest {
         }
 
         @Test
-        void serverCloseEmitsClientInputShutdownImmediatelyAndClosesAfterWriting() throws Exception {
+        void serverCloseEmitsClientInputShutdownImmediatelyAndOutputAfterWriting() throws Exception {
             sChannel.close().sync();
             clientInputShutdownReadCompleteLatch.await();
             clientInputShutdownLatch.await();
             assertThat(cChannel.isInputShutdown(), is(true));
             assertThat(cChannel.isOutputShutdown(), is(false));
             assertThat(cChannel.isOpen(), is(true));
+            countDownOnClose(cChannel, clientOutputShutdownLatch);
             writeUntilFailure(cChannel);
-            // A reset closes the channel instead of emitting ChannelOutputShutdownEvent.
-            cChannel.closeFuture().await();
+            // After a failed write the output is shut down, and the reset may or may not also close the channel.
+            clientOutputShutdownLatch.await();
             assertThat(cChannel.isOutputShutdown(), is(true));
+        }
+
+        private void countDownOnClose(Channel channel, CountDownLatch latch) {
+            channel.closeFuture().addListener(__ -> latch.countDown());
         }
 
         private void writeUntilFailure(Channel channel) throws Exception {
@@ -874,7 +880,7 @@ class RequestResponseCloseHandlerTest {
         @Test
         void socketOptionsFailWhenServerRstClosesAndOutputShutdown() throws InterruptedException {
             assumeFalse(cChannel instanceof NioSocketChannel, "Only native transports close the channel on a reset.");
-            cChannel.shutdownOutput();
+            cChannel.shutdownOutput().sync();
             sChannel.config().setSoLinger(0);
             sChannel.close();
             cChannel.closeFuture().await();
