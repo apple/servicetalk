@@ -154,7 +154,7 @@ final class OptimizedHttp2FrameCodecBuilder extends Http2FrameCodecBuilder {
             final Http2ConnectionDecoder delegate, final Object... extraArgs) {
         if (ctor == null) {
             // Reflection resolution failed and already logged in the static initializer. Fall back to the undecorated
-            // decoder rather than failing the connection; this matches the pre-existing behavior on older Netty.
+            // decoder rather than failing the connection.
             return delegate;
         }
         final Object[] args = new Object[extraArgs.length + 1];
