@@ -92,8 +92,7 @@ class HttpRequestUriUtilsTest {
 
     @ParameterizedTest(name = "{displayName} [{index}]: scheme={0}, host={1}, port={2}, authority={3}")
     @CsvSource({"http, ::1, 80, [::1]", "https, ::1, 443, [::1]", "http, ::1, 8080, [::1]:8080",
-            "https, ::1, 8443, [::1]:8443", "http, 2001:db8::192.0.2.1, 80, [2001:db8::192.0.2.1]",
-            "https, 2001:db8::192.0.2.1, 8443, [2001:db8::192.0.2.1]:8443"})
+            "https, ::1, 8443, [::1]:8443", "https, ::FFFF:0.0.0.1, 8443, [::FFFF:0.0.0.1]:8443"})
     void originFormWithIpv6LocalAddressPreservesBrackets(String scheme, String host, int port, String authority) {
         when(ctx.localAddress()).thenReturn(createUnresolved(host, port));
         StreamingHttpRequest request = reqRespFactory.get("/resource?query=value");

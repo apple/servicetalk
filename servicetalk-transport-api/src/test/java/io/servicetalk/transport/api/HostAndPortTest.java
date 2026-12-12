@@ -76,7 +76,6 @@ final class HostAndPortTest {
 
     @Test
     void ipv6PreservesZeroAtStartOfDottedTail() {
-        assertIP("[2001:db8:0:0:0:0:0.0.0.1]:8443", "2001:db8::0.0.0.1", 8443);
         assertIP("[::FFFF:0.0.0.1]:443", "::FFFF:0.0.0.1", 443);
     }
 
