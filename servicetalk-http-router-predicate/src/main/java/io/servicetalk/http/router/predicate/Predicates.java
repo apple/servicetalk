@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,7 +19,9 @@ import io.servicetalk.http.api.HttpRequestMethod;
 import io.servicetalk.http.api.StreamingHttpRequest;
 import io.servicetalk.transport.api.ConnectionContext;
 
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -50,7 +52,17 @@ final class Predicates {
     }
 
     static BiPredicate<ConnectionContext, StreamingHttpRequest> pathIsOneOf(final String... paths) {
-        return orBiPredicates(Stream.of(paths).map(Predicates::pathEquals).collect(toList()));
+        if (paths.length == 0) {
+            return (ctx, req) -> true;
+        }
+        if (paths.length == 1) {
+            return pathEquals(paths[0]);
+        }
+        final Set<String> pathSet = new HashSet<>(paths.length);
+        for (String path : paths) {
+            pathSet.add(requireNonNull(path));
+        }
+        return (ctx, req) -> pathSet.contains(requireNonNull(req.path()));
     }
 
     static BiPredicate<ConnectionContext, StreamingHttpRequest> pathStartsWith(final String pathPrefix) {
