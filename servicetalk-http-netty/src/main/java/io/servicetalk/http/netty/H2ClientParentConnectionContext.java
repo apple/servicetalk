@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019-2022 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -56,8 +56,13 @@ import io.servicetalk.transport.netty.internal.NoopTransportObserver.NoopMultipl
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPipeline;
+import io.netty.handler.codec.http2.Http2Connection;
+import io.netty.handler.codec.http2.Http2Connection.PropertyKey;
+import io.netty.handler.codec.http2.Http2ConnectionAdapter;
+import io.netty.handler.codec.http2.Http2FrameCodec;
 import io.netty.handler.codec.http2.Http2SettingsAckFrame;
 import io.netty.handler.codec.http2.Http2SettingsFrame;
+import io.netty.handler.codec.http2.Http2Stream;
 import io.netty.handler.codec.http2.Http2StreamChannel;
 import io.netty.handler.codec.http2.Http2StreamChannelBootstrap;
 import io.netty.util.concurrent.EventExecutor;
@@ -69,12 +74,14 @@ import org.slf4j.LoggerFactory;
 
 import java.net.SocketAddress;
 import java.net.SocketOption;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.function.LongConsumer;
 import javax.annotation.Nullable;
 import javax.net.ssl.SSLSession;
 
 import static io.netty.handler.codec.http2.Http2CodecUtil.SMALLEST_MAX_CONCURRENT_STREAMS;
+import static io.netty.handler.codec.http2.Http2CodecUtil.isStreamIdValid;
 import static io.servicetalk.concurrent.api.Executors.immediate;
 import static io.servicetalk.concurrent.api.Processors.newPublisherProcessorDropHeadOnOverflow;
 import static io.servicetalk.concurrent.api.Publisher.failed;
@@ -86,7 +93,7 @@ import static io.servicetalk.http.api.HttpEventKey.MAX_CONCURRENCY;
 import static io.servicetalk.http.api.HttpProtocolVersion.HTTP_2_0;
 import static io.servicetalk.http.netty.AbstractStreamingHttpConnection.MAX_CONCURRENCY_NO_OFFLOADING;
 import static io.servicetalk.http.netty.AbstractStreamingHttpConnection.ZERO_MAX_CONCURRENCY_EVENT;
-import static io.servicetalk.http.netty.HeaderUtils.OBJ_EXPECT_CONTINUE;
+import static io.servicetalk.http.netty.HeaderUtils.expectContinueWaitPredicate;
 import static io.servicetalk.http.netty.HttpDebugUtils.showPipeline;
 import static io.servicetalk.transport.netty.internal.ChannelSet.CHANNEL_CLOSEABLE_KEY;
 import static io.servicetalk.transport.netty.internal.CloseHandler.forNonPipelined;
@@ -119,7 +126,8 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                                                         ChannelInitializer initializer,
                                                         ConnectionObserver observer,
                                                         boolean allowDropTrailersReadFromTransport,
-                                                        LongConsumer payloadSizeLimiter) {
+                                                        LongConsumer payloadSizeLimiter,
+                                                        Duration expectContinueTimeout) {
         return showPipeline(new SubscribableSingle<H2ClientParentConnection>() {
             @Override
             protected void handleSubscribe(final Subscriber<? super H2ClientParentConnection> subscriber) {
@@ -146,7 +154,7 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                     parentChannelInitializer = new DefaultH2ClientParentConnection(connection, subscriber,
                             delayedCancellable, shouldWaitForSslHandshake(sslSession, sslConfig),
                             allowDropTrailersReadFromTransport, config.headersFactory(), reqRespFactory, observer,
-                            payloadSizeLimiter);
+                            payloadSizeLimiter, expectContinueTimeout);
                 } catch (Throwable cause) {
                     ChannelCloseUtils.close(channel, cause);
                     deliverErrorFromSource(subscriber, cause);
@@ -179,9 +187,15 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
         private final Publisher<ConsumableEvent<Integer>> maxConcurrencyPublisher;
         private final boolean allowDropTrailersReadFromTransport;
         private final LongConsumer payloadSizeLimiter;
+        private final Duration expectContinueTimeout;
         @Nullable
         private Subscriber<? super H2ClientParentConnection> subscriber;
         private MultiplexedObserver multiplexedObserver = NoopMultiplexedObserver.INSTANCE;
+        // Confined to the event loop.
+        private final Http2Connection h2Connection;
+        // Set before the connection is handed out, so it is non-null whenever a stream exists.
+        @Nullable
+        private PropertyKey onStreamRemovedKey;
 
         DefaultH2ClientParentConnection(H2ClientParentConnectionContext connection,
                                         Subscriber<? super H2ClientParentConnection> subscriber,
@@ -191,16 +205,19 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                                         HttpHeadersFactory headersFactory,
                                         StreamingHttpRequestResponseFactory reqRespFactory,
                                         ConnectionObserver observer,
-                                        LongConsumer payloadSizeLimiter) {
+                                        LongConsumer payloadSizeLimiter,
+                                        Duration expectContinueTimeout) {
             super(connection, delayedCancellable, waitForSslHandshake, observer);
             this.subscriber = requireNonNull(subscriber);
             this.headersFactory = requireNonNull(headersFactory);
             this.reqRespFactory = requireNonNull(reqRespFactory);
             this.allowDropTrailersReadFromTransport = allowDropTrailersReadFromTransport;
             this.payloadSizeLimiter = payloadSizeLimiter;
+            this.expectContinueTimeout = expectContinueTimeout;
             // Set maxConcurrency to the initial value recommended by the HTTP/2 spec
             maxConcurrencyProcessor.onNext(DEFAULT_H2_MAX_CONCURRENCY_EVENT);
             bs = new Http2StreamChannelBootstrap(connection.channel());
+            h2Connection = connection.channel().pipeline().get(Http2FrameCodec.class).connection();
             maxConcurrencyPublisher = fromSource(maxConcurrencyProcessor)
                     .replay(1); // Allow multiple Subscribers to consume, new Subscribers get last signal.
             // Maintain a Subscriber so signals are always delivered to replay and new Subscribers get the latest
@@ -213,6 +230,8 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
             if (subscriber != null) {
                 Subscriber<? super H2ClientParentConnection> subscriberCopy = subscriber;
                 subscriber = null;
+                assert parentContext.nettyChannel().eventLoop().inEventLoop();
+                onStreamRemovedKey = addOnStreamRemovedListener(h2Connection);
                 multiplexedObserver = observer.multiplexedConnectionEstablished(this);
                 subscriberCopy.onSuccess(this);
             }
@@ -370,14 +389,15 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                 try {
                     streamChannel = future.getNow();
                     if (onCloseRunnable != null) {
-                        streamChannel.closeFuture().addListener(f -> onCloseRunnable.run());
+                        final Http2StreamChannel sc = streamChannel;
+                        streamChannel.closeFuture().addListener(f -> runWhenNettyRemovesStream(sc, onCloseRunnable));
                     }
                     parentContext.trackActiveStream(streamChannel);
 
                     final CloseHandler closeHandler = forNonPipelined(true, streamChannel.config());
                     streamChannel.pipeline().addLast(new H2ToStH1ClientDuplexHandler(parentContext.sslConfig() != null,
                             parentContext.executionContext().bufferAllocator(), headersFactory,
-                            closeHandler, streamObserver));
+                            closeHandler, streamObserver, expectContinueTimeout));
                     DefaultNettyConnection<Object, Object> nettyConnection =
                             DefaultNettyConnection.initChildChannel(streamChannel,
                                     parentContext,
@@ -387,7 +407,7 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                                     HTTP_2_0,
                                     parentContext.nettyChannel().config(),
                                     streamObserver,
-                                    true, OBJ_EXPECT_CONTINUE,
+                                    true, expectContinueWaitPredicate(expectContinueTimeout),
                                     NettyHttp2ExceptionUtils::wrapIfNecessary);
 
                     // In h2 a stream is 1 to 1 with a request/response life cycle. This means there is no concept of
@@ -395,7 +415,7 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                     // https://tools.ietf.org/html/rfc7540#section-8.1
                     responseSingle = toSource(new NonPipelinedStreamingHttpConnection(nettyConnection,
                             reqRespFactory, headersFactory, allowDropTrailersReadFromTransport,
-                            payloadSizeLimiter).request(request));
+                            payloadSizeLimiter, expectContinueTimeout.isZero()).request(request));
                 } catch (Throwable cause) {
                     if (streamChannel != null) {
                         try {
@@ -430,6 +450,35 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                 cleanupWhenError(futureCause, streamObserver, onCloseRunnable);
                 subscriber.onError(futureCause);
             }
+        }
+
+        // A closing child channel writes RST_STREAM, but Netty keeps counting the stream as active until that write
+        // completes, which on a backed-up connection can be long after the child closed. Running onCloseRunnable (which
+        // frees the concurrency slot) any earlier lets a new request through that Netty refuses with "Maximum active
+        // streams violated".
+        private void runWhenNettyRemovesStream(final Http2StreamChannel streamChannel, final Runnable onCloseRunnable) {
+            final int streamId = streamChannel.stream().id();
+            final Http2Stream stream = isStreamIdValid(streamId) ? h2Connection.stream(streamId) : null;
+            if (stream == null) {
+                // HEADERS were never written, or Netty has already removed the stream.
+                onCloseRunnable.run();
+            } else {
+                stream.setProperty(onStreamRemovedKey, onCloseRunnable);
+            }
+        }
+
+        private static PropertyKey addOnStreamRemovedListener(final Http2Connection h2Connection) {
+            final PropertyKey key = h2Connection.newKey();
+            h2Connection.addListener(new Http2ConnectionAdapter() {
+                @Override
+                public void onStreamRemoved(final Http2Stream stream) {
+                    final Runnable onCloseRunnable = stream.removeProperty(key);
+                    if (onCloseRunnable != null) {
+                        onCloseRunnable.run();
+                    }
+                }
+            });
+            return key;
         }
 
         @Override

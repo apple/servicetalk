@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018-2019, 2021-2022 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -81,12 +81,14 @@ abstract class AbstractStreamingHttpConnection<CC extends NettyConnectionContext
     private final HttpHeadersFactory headersFactory;
     private final boolean allowDropTrailersReadFromTransport;
     private final LongConsumer payloadSizeLimiter;
+    private final boolean expectContinueNoWait;
 
     AbstractStreamingHttpConnection(final CC conn, final int maxPipelinedRequests,
                                     final StreamingHttpRequestResponseFactory reqRespFactory,
                                     final HttpHeadersFactory headersFactory,
                                     final boolean allowDropTrailersReadFromTransport,
-                                    final LongConsumer payloadSizeLimiter) {
+                                    final LongConsumer payloadSizeLimiter,
+                                    final boolean expectContinueNoWait) {
         this.connection = requireNonNull(conn);
         this.connectionContext = new DefaultNettyHttpConnectionContext(conn);
         this.reqRespFactory = requireNonNull(reqRespFactory);
@@ -99,6 +101,7 @@ abstract class AbstractStreamingHttpConnection<CC extends NettyConnectionContext
         this.headersFactory = headersFactory;
         this.allowDropTrailersReadFromTransport = allowDropTrailersReadFromTransport;
         this.payloadSizeLimiter = payloadSizeLimiter;
+        this.expectContinueNoWait = expectContinueNoWait;
     }
 
     @Override
@@ -128,10 +131,10 @@ abstract class AbstractStreamingHttpConnection<CC extends NettyConnectionContext
                 // Handle cancellation for LoadBalancedStreamingHttpClient. We do it here for several reasons:
                 //  1. Intercepting cancel next to the transport layer (after all user-defined filters and internal HTTP
                 //     logic) helps to capture all possible sources of cancellation.
-                //  2. Intercepting cancel on the caller thread before jumping to the event-loop thread helps to notify
-                //     concurrency controller that the channel is going to close before potentially delivering a
-                //     terminal event back to the response Subscriber (e.g. TimeoutHttpRequesterFilter emits "onError"
-                //     right after propagating "cancel").
+                //  2. For HTTP/1.x, intercepting cancel on the caller thread before jumping to the event-loop thread
+                //     helps to notify concurrency controller that the channel is going to close before potentially
+                //     delivering a terminal event back to the response Subscriber (e.g. TimeoutHttpRequesterFilter
+                //     emits "onError" right after propagating "cancel").
                 //  3. Doing it before SpliceFlatStreamToMetaSingle helps to avoid the need for
                 //     BeforeFinallyHttpOperator.
                 //  4. Doing it before offloading of terminal signals helps to reduce the risk of closing a connection
@@ -158,16 +161,15 @@ abstract class AbstractStreamingHttpConnection<CC extends NettyConnectionContext
                         // seen by the transport before cancel. We have no way of knowing at this layer if this indeed
                         // happen. Therefore, we close the connection manually to guarantee closure.
                         //
-                        // For H2 and above, connection are multiplexed and use virtual streams for each
-                        // request-response exchange. At the time users own a Cancellable, the stream already owns
-                        // OnStreamClosedRunnable in H2ClientParentConnectionContext. It will update the concurrency
-                        // controller state if cancellation results in stream closure instead of completion.
-                        if (connectionContext().protocol().major() < 2) {
-                            LOGGER.debug("{} {} request was cancelled before receiving the full response, " +
-                                            "closing this {} connection to stop receiving more data",
-                                    connectionContext, requestMetaData, connectionContext.protocol());
-                            closeAsync().subscribe();
-                        }
+                        // For H2 and above, this connection is a single stream, so closing it resets only this
+                        // exchange. The transport resets a stream whose response is unread, but not one whose response
+                        // completed while its request body was still being written: that stream would stay open and
+                        // hold a concurrent-stream slot on both peers. OnStreamClosedRunnable in
+                        // H2ClientParentConnectionContext updates the concurrency controller when the stream closes.
+                        LOGGER.debug("{} {} request was cancelled before it completed, closing this {} {}",
+                                connectionContext, requestMetaData, connectionContext.protocol(),
+                                connectionContext.protocol().major() < 2 ? "connection" : "stream");
+                        closeAsync().subscribe();
                     }
                 })
                 .firstAndTail(this::newSplicedResponse);
@@ -233,10 +235,11 @@ abstract class AbstractStreamingHttpConnection<CC extends NettyConnectionContext
     }
 
     @Nullable
-    private static FlushStrategy determineFlushStrategyForApi(final HttpRequestMetaData request) {
-        // For non-aggregated requests or when "Expect: 100-continue" is detected, don't change the flush strategy,
-        // keep the default.
-        return isSafeToAggregateOrEmpty(request) && !REQ_EXPECT_CONTINUE.test(request) ? flushOnEnd() : null;
+    private FlushStrategy determineFlushStrategyForApi(final HttpRequestMetaData request) {
+        // For non-aggregated requests or when the payload body waits for "Expect: 100-continue", don't change the
+        // flush strategy, keep the default.
+        return isSafeToAggregateOrEmpty(request) && (expectContinueNoWait || !REQ_EXPECT_CONTINUE.test(request)) ?
+                flushOnEnd() : null;
     }
 
     static boolean isSafeToAggregateOrEmpty(final HttpMetaData request) {

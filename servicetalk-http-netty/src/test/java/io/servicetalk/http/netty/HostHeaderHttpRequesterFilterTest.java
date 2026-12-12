@@ -231,6 +231,21 @@ class HostHeaderHttpRequesterFilterTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(HttpVersionConfig.class)
+    void clientBuilderAppendClientFilterDoubleSlashPathUsesFallbackHost(HttpVersionConfig httpVersionConfig)
+            throws Exception {
+        this.httpVersionConfig = httpVersionConfig;
+        try (ServerContext context = buildServer();
+             BlockingHttpClient client = forSingleAddress(serverHostAndPort(context))
+                     .protocols(httpVersionConfig.config())
+                     .appendClientFilter(new HostHeaderHttpRequesterFilter("foo.bar:-1"))
+                     .buildBlocking()) {
+            HttpRequest request = client.get("//a/b").version(httpVersionConfig.version());
+            assertResponse(client, request, null, "foo.bar:-1");
+        }
+    }
+
     private void assertResponse(BlockingHttpRequester requester, @Nullable String hostHeader, String expectedValue)
             throws Exception {
         final HttpRequest request = requester.get("/").version(httpVersionConfig.version());
