@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -74,9 +74,10 @@ final class ServiceTalkRootPlugin extends ServiceTalkCorePlugin {
                 && !it.name.endsWith("-jackson3")
           }.each { prj ->
             prj.tasks.withType(Javadoc).findAll {it.name.equals("javadoc")}.each { javadocTask ->
-              // Use .from and .files to eagerly resolve during configuration phase
-              aggregatedSources.from(javadocTask.source.files)
-              aggregatedClasspath.from(javadocTask.classpath.files)
+              // Keep the collections lazy: resolving the classpath during configuration fails IDE model
+              // building on Gradle 9 with "without an exclusive lock".
+              aggregatedSources.from(javadocTask.source)
+              aggregatedClasspath.from(javadocTask.classpath)
               // excludes/includes are Sets, safe to use +=
               excludes += javadocTask.excludes
               includes += javadocTask.includes
