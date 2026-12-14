@@ -35,7 +35,7 @@ import java.util.stream.IntStream;
 import static io.netty.handler.codec.http.HttpHeaderValues.TRAILERS;
 import static io.netty.util.internal.PlatformDependent.hashCodeAscii;
 import static io.servicetalk.buffer.api.CharSequences.caseInsensitiveHashCode;
-import static io.servicetalk.buffer.api.Matchers.containsIgnoreCase;
+import static io.servicetalk.buffer.api.Matchers.contentEqualTo;
 import static io.servicetalk.http.api.HttpHeaderNames.ACCEPT_PATCH;
 import static io.servicetalk.http.api.HttpHeaderNames.CONNECTION;
 import static io.servicetalk.http.api.HttpHeaderNames.COOKIE;
@@ -47,6 +47,7 @@ import static io.servicetalk.http.netty.H2ToStH1Utils.invalidPathReason;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.util.Arrays.asList;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -93,10 +94,10 @@ class H2ToStH1UtilsTest {
     void h1HeadersToH2HeadersKeepsTeTrailersWhenNamedByConnection(String connection) {
         HttpHeaders headers = H1_FACTORY.newHeaders();
         headers.add(CONNECTION, connection);
-        headers.add(TE, TRAILERS);
+        headers.add(TE, "Trailers");
         Http2Headers converted = h1HeadersToH2Headers(headers, true);
         assertThat(converted.contains(CONNECTION), is(false));
-        assertThat(converted.getAll(TE), containsIgnoreCase(TRAILERS));
+        assertThat(converted.getAll(TE), contains(contentEqualTo(TRAILERS)));
     }
 
     @ParameterizedTest(name = "{displayName} [{index}] te={0}")
@@ -125,13 +126,13 @@ class H2ToStH1UtilsTest {
     }
 
     @ParameterizedTest(name = "{displayName} [{index}] te={0}")
-    @ValueSource(strings = {"trailers", " \tTraILers \t", "trailers , gzip", "gzip,\ttrailers", "gzip,  trailers",
-            "gzip, trailers \t", ", \t, TraILers \t, ,", "gzip;foo=\"a,b\";q=0.5,\ttrailers",
+    @ValueSource(strings = {"trailers", "TRAILERS", " \tTraILers \t", "trailers , gzip", "gzip,\ttrailers",
+            "gzip,  trailers", "gzip, trailers \t", ", \t, TraILers \t, ,", "gzip;foo=\"a,b\";q=0.5,\ttrailers",
             "gzip;foo=\"a\\\\\", trailers", "trailers, trailers"})
     void h1HeadersToH2HeadersKeepsTrailersInTeList(String te) {
         HttpHeaders headers = H1_FACTORY.newHeaders();
         headers.add(TE, te);
-        assertThat(h1HeadersToH2Headers(headers, true).getAll(TE), containsIgnoreCase(TRAILERS));
+        assertThat(h1HeadersToH2Headers(headers, true).getAll(TE), contains(contentEqualTo(TRAILERS)));
     }
 
     @ParameterizedTest(name = "{displayName} [{index}] te={0}")
@@ -148,11 +149,11 @@ class H2ToStH1UtilsTest {
     void h1HeadersToH2HeadersEmitsTrailersOnceAcrossTeFields(String te) {
         HttpHeaders headers = H1_FACTORY.newHeaders();
         headers.add(TE, te);
-        headers.add(TE, TRAILERS);
+        headers.add(TE, "Trailers");
         headers.add("unrelated", "keep");
 
         Http2Headers converted = h1HeadersToH2Headers(headers, true);
-        assertThat(converted.getAll(TE), containsIgnoreCase(TRAILERS));
+        assertThat(converted.getAll(TE), contains(contentEqualTo(TRAILERS)));
         assertThat(converted.get("unrelated"), equalTo("keep"));
     }
 

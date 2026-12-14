@@ -30,6 +30,7 @@ import javax.annotation.Nullable;
 
 import static io.netty.handler.codec.http.HttpHeaderNames.TE;
 import static io.netty.handler.codec.http.HttpHeaderValues.TRAILERS;
+import static io.servicetalk.buffer.api.CharSequences.contentEquals;
 import static io.servicetalk.buffer.api.CharSequences.contentEqualsIgnoreCase;
 import static io.servicetalk.buffer.api.CharSequences.newAsciiString;
 import static io.servicetalk.http.api.HttpHeaderNames.CONNECTION;
@@ -261,7 +262,7 @@ final class H2ToStH1Utils {
         Iterator<? extends CharSequence> values = headers.valuesIterator(TE);
         while (values.hasNext()) {
             CharSequence value = values.next();
-            if (!values.hasNext() && contentEqualsIgnoreCase(value, TRAILERS)) {
+            if (!values.hasNext() && contentEquals(value, TRAILERS)) {
                 return;
             }
             if (containsTrailers(value)) {
