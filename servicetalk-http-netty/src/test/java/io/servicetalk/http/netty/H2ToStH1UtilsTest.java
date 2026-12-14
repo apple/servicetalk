@@ -152,6 +152,14 @@ class H2ToStH1UtilsTest {
         assertThat(h1HeadersToH2Headers(headers, true).getAll(TE), containsIgnoreCase(TRAILERS));
     }
 
+    @ParameterizedTest(name = "{displayName} [{index}] te={0}")
+    @ValueSource(strings = {"trailers", "gzip, trailers", "foo;param=\"a,trailers,b\""})
+    void h1HeadersToH2HeadersRemovesTeOutsideRequests(String te) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(TE, te);
+        assertThat(h1HeadersToH2Headers(headers, false).contains(TE), is(false));
+    }
+
     @ParameterizedTest(name = "{displayName} [{index}] connection={0}")
     @ValueSource(strings = {"Connection, conn1", "cOnNeCtIoN \t, conn1"})
     void h1HeadersToH2HeadersProcessesAllConnectionFieldsWhenConnectionNamesItself(String connection) {
