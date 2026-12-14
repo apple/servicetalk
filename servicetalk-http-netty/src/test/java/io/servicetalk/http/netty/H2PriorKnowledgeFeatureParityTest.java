@@ -497,6 +497,7 @@ class H2PriorKnowledgeFeatureParityTest {
                 .executionStrategy(clientExecutionStrategy).buildBlocking()) {
             // Test individual headers
             HttpRequest request = client.get("/");
+            request.addHeader(CONNECTION, "TE");
             request.addHeader(TE, "foo");
             request.addHeader(TE, TRAILERS);
             request.addHeader(TE, "bar");

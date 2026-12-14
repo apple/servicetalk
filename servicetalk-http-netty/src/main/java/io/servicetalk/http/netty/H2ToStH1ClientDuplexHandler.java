@@ -89,7 +89,7 @@ final class H2ToStH1ClientDuplexHandler extends AbstractH2DuplexHandler {
             HttpRequestMetaData metaData = (HttpRequestMetaData) msg;
             HttpHeaders h1Headers = metaData.headers();
             waitForContinuation = !expectContinueTimeout.isZero() && REQ_EXPECT_CONTINUE.test(metaData);
-            Http2Headers h2Headers = h1HeadersToH2Headers(h1Headers);
+            Http2Headers h2Headers = h1HeadersToH2Headers(h1Headers, true);
             if (!h1Headers.contains(HOST)) {
                 CharSequence host = metaData.host();
                 if (host != null) {

@@ -35,6 +35,7 @@ import java.util.stream.IntStream;
 import static io.netty.handler.codec.http.HttpHeaderValues.TRAILERS;
 import static io.netty.util.internal.PlatformDependent.hashCodeAscii;
 import static io.servicetalk.buffer.api.CharSequences.caseInsensitiveHashCode;
+import static io.servicetalk.buffer.api.Matchers.containsIgnoreCase;
 import static io.servicetalk.http.api.HttpHeaderNames.ACCEPT_PATCH;
 import static io.servicetalk.http.api.HttpHeaderNames.CONNECTION;
 import static io.servicetalk.http.api.HttpHeaderNames.COOKIE;
@@ -67,7 +68,7 @@ class H2ToStH1UtilsTest {
         HttpHeaders headers = H1_FACTORY.newHeaders();
         headers.add(CONNECTION, " \tconn1 \t");
         headers.add("conn1", "value");
-        assertThat(h1HeadersToH2Headers(headers).contains("conn1"), is(false));
+        assertThat(h1HeadersToH2Headers(headers, true).contains("conn1"), is(false));
     }
 
     @ParameterizedTest(name = "{displayName} [{index}] connection={0}")
@@ -80,7 +81,7 @@ class H2ToStH1UtilsTest {
         headers.add("conn2", "two");
         headers.add("unrelated", "keep");
 
-        Http2Headers converted = h1HeadersToH2Headers(headers);
+        Http2Headers converted = h1HeadersToH2Headers(headers, true);
         assertThat(converted.contains(CONNECTION), is(false));
         assertThat(converted.contains("conn1"), is(false));
         assertThat(converted.contains("conn2"), is(false));
@@ -88,12 +89,30 @@ class H2ToStH1UtilsTest {
     }
 
     @ParameterizedTest(name = "{displayName} [{index}] connection={0}")
-    @ValueSource(strings = {"TE", "TE , close"})
-    void h1HeadersToH2HeadersRemovesTeTrailersWhenNamedByConnection(String connection) {
+    @ValueSource(strings = {"TE", "TE, close", "TE , close", "conn1,\tTe \t"})
+    void h1HeadersToH2HeadersKeepsTeTrailersWhenNamedByConnection(String connection) {
         HttpHeaders headers = H1_FACTORY.newHeaders();
         headers.add(CONNECTION, connection);
         headers.add(TE, TRAILERS);
-        assertThat(h1HeadersToH2Headers(headers).contains(TE), is(false));
+        Http2Headers converted = h1HeadersToH2Headers(headers, true);
+        assertThat(converted.contains(CONNECTION), is(false));
+        assertThat(converted.getAll(TE), containsIgnoreCase(TRAILERS));
+    }
+
+    @Test
+    void h1HeadersToH2HeadersFiltersUnsupportedTeWhenNamedByConnection() {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(CONNECTION, "TE");
+        headers.add(TE, "gzip");
+        assertThat(h1HeadersToH2Headers(headers, true).contains(TE), is(false));
+    }
+
+    @Test
+    void h1HeadersToH2HeadersRemovesTeNamedByConnectionOutsideRequests() {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(CONNECTION, "TE , close");
+        headers.add(TE, TRAILERS);
+        assertThat(h1HeadersToH2Headers(headers, false).contains(TE), is(false));
     }
 
     private static int bucketIndex(int hashCode) {

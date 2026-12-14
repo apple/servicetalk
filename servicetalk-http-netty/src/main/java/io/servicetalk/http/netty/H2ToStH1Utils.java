@@ -208,10 +208,9 @@ final class H2ToStH1Utils {
         throw new IllegalArgumentException("cookie '" + name + "': cookie is not allowed to end with ;");
     }
 
-    static Http2Headers h1HeadersToH2Headers(HttpHeaders h1Headers) {
+    static Http2Headers h1HeadersToH2Headers(HttpHeaders h1Headers, boolean request) {
 
-        // H2 doesn't support connection headers, so remove each one, and the headers corresponding to the
-        // connection value.
+        // Remove Connection and the fields it names. For requests, let the TE filter below handle "trailers".
         // https://www.rfc-editor.org/rfc/rfc9113#section-8.2.2
         Iterator<? extends CharSequence> connectionItr = h1Headers.valuesIterator(CONNECTION);
         if (connectionItr.hasNext()) {
@@ -229,7 +228,10 @@ final class H2ToStH1Utils {
                             --end;
                         }
                         if (start < end) {
-                            h1Headers.remove(connectionHeader.subSequence(start, end));
+                            CharSequence option = connectionHeader.subSequence(start, end);
+                            if (!request || !contentEqualsIgnoreCase(option, TE)) {
+                                h1Headers.remove(option);
+                            }
                         }
                         start = i + 1;
                     }
@@ -243,8 +245,7 @@ final class H2ToStH1Utils {
         h1Headers.remove(UPGRADE);
         h1Headers.remove(PROXY_CONNECTION);
 
-        // TE header is treated specially https://tools.ietf.org/html/rfc7540#section-8.1.2.2
-        // (only value of "trailers" is allowed).
+        // Only "trailers" is allowed in TE (https://www.rfc-editor.org/rfc/rfc9113#section-8.2.2).
         Iterator<? extends CharSequence> teItr = h1Headers.valuesIterator(TE);
         boolean addTrailers = false;
         while (teItr.hasNext()) {
