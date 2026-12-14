@@ -565,7 +565,7 @@ abstract class AbstractBuffer implements Buffer {
         int bStartIndex = that.readerIndex();
         final int longCount = readableBytes >>> 3;
         final int byteCount = readableBytes & 7;
-        // Plain accessors follow the order of a swapped ByteBuf that a Netty-backed Buffer may wrap; LE ones don't.
+        // The *LE getters don't depend on the byte order of a wrapped or swapped buffer, so use them on both sides.
         for (int i = longCount; i > 0; --i) {
             if (getLongLE(aStartIndex) != that.getLongLE(bStartIndex)) {
                 return false;

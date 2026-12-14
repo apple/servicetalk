@@ -28,6 +28,8 @@ import java.util.stream.Stream;
 
 import static io.servicetalk.buffer.api.ReadOnlyBufferAllocators.PREFER_DIRECT_RO_ALLOCATOR;
 import static io.servicetalk.buffer.api.ReadOnlyBufferAllocators.PREFER_HEAP_RO_ALLOCATOR;
+import static java.lang.Double.longBitsToDouble;
+import static java.lang.Float.intBitsToFloat;
 import static java.nio.ByteBuffer.allocate;
 import static java.nio.ByteBuffer.allocateDirect;
 import static java.nio.ByteOrder.BIG_ENDIAN;
@@ -118,7 +120,11 @@ class ReadOnlyByteBufferTest {
         assertEquals(0x04030201, buffer.getIntLE(index));
         assertEquals(0x0102030405060708L, buffer.getLong(index));
         assertEquals(0x0807060504030201L, buffer.getLongLE(index));
+        assertEquals((char) 0x0102, buffer.getChar(index));
+        assertEquals(intBitsToFloat(0x01020304), buffer.getFloat(index));
+        assertEquals(longBitsToDouble(0x0102030405060708L), buffer.getDouble(index));
         assertEquals(BIG_ENDIAN, buffer.toNioBuffer().order());
+        assertEquals(0x01020304, buffer.readInt());
     }
 
     @ParameterizedTest
