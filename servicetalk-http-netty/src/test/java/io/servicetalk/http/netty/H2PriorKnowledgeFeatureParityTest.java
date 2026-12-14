@@ -33,9 +33,7 @@ import io.servicetalk.http.api.Http2Exception;
 import io.servicetalk.http.api.HttpCookiePair;
 import io.servicetalk.http.api.HttpExecutionStrategy;
 import io.servicetalk.http.api.HttpHeaders;
-import io.servicetalk.http.api.HttpHeadersFactory;
 import io.servicetalk.http.api.HttpMetaData;
-import io.servicetalk.http.api.HttpProtocolConfig;
 import io.servicetalk.http.api.HttpRequest;
 import io.servicetalk.http.api.HttpRequestMethod;
 import io.servicetalk.http.api.HttpResponse;
@@ -489,11 +487,9 @@ class H2PriorKnowledgeFeatureParityTest {
     @MethodSource("clientExecutors")
     void teHeaderOnlyAllowsTrailers(HttpTestExecutionStrategy strategy, boolean h2PriorKnowledge) throws Exception {
         setUp(strategy, h2PriorKnowledge);
-        // Use ServiceTalk headers so Netty does not reject the values before ServiceTalk can filter them.
-        final HttpHeadersFactory headersFactory = DefaultHttpHeadersFactory.INSTANCE;
-        InetSocketAddress serverAddress = bindHttpEchoServer(null, null, headersFactory);
+        InetSocketAddress serverAddress = bindHttpEchoServer();
         try (BlockingHttpClient client = forSingleAddress(HostAndPort.of(serverAddress))
-                .protocols(applyHeadersFactory(h2PriorKnowledge, headersFactory))
+                .protocols(h2PriorKnowledge ? h2Default() : h1Default())
                 .executionStrategy(clientExecutionStrategy).buildBlocking()) {
             // HTTP/1.1 echoes TE directly. For HTTP/2 observe the request independently of response filtering.
             CharSequence echoedTe = h2PriorKnowledge ? RECEIVED_TE : TE;
@@ -1536,7 +1532,8 @@ class H2PriorKnowledgeFeatureParityTest {
                 .protocols(useOtherHeadersFactory ?
                         HttpProtocol.HTTP_2.configOtherHeadersFactory : HttpProtocol.HTTP_2.config)
                 .enableWireLogging("servicetalk-tests-wire-logger", LogLevel.TRACE, () -> true)
-                .listenBlockingAndAwait((ctx, request, responseFactory) -> addProhibitedHeaders(responseFactory.ok()));
+                .listenBlockingAndAwait((ctx, request, responseFactory) -> addProhibitedHeaders(responseFactory.ok())
+                        .addHeader(CONNECTION, "TE").addHeader(TE, TRAILERS));
              BlockingHttpClient client = forSingleAddress(serverHostAndPort(serverContext))
                      .protocols(HttpProtocol.HTTP_2.config)
                      .enableWireLogging("servicetalk-tests-wire-logger", LogLevel.TRACE, () -> true)
@@ -1544,6 +1541,7 @@ class H2PriorKnowledgeFeatureParityTest {
                      .buildBlocking()) {
             HttpResponse response = client.request(client.get("/"));
             assertThat(response.status(), is(OK));
+            assertThat(response.headers().contains(TE), is(false));
             for (CharSequence headerName : PROHIBITED_HEADERS) {
                 assertThat("Unexpected headerName: " + headerName,
                         response.headers().contains(headerName), is(false));
@@ -1935,21 +1933,8 @@ class H2PriorKnowledgeFeatureParityTest {
     private InetSocketAddress bindHttpEchoServer(@Nullable StreamingHttpServiceFilterFactory filterFactory,
                                                  @Nullable CountDownLatch connectionOnClosingLatch)
             throws Exception {
-        return bindHttpEchoServer(filterFactory, connectionOnClosingLatch, null);
-    }
-
-    private static HttpProtocolConfig applyHeadersFactory(boolean h2PriorKnowledge,
-                                                          @Nullable HttpHeadersFactory headersFactory) {
-        return h2PriorKnowledge ?
-                headersFactory == null ? h2Default() : h2().headersFactory(headersFactory).build() :
-                headersFactory == null ? h1Default() : h1().headersFactory(headersFactory).build();
-    }
-
-    private InetSocketAddress bindHttpEchoServer(@Nullable StreamingHttpServiceFilterFactory filterFactory,
-                                                 @Nullable CountDownLatch connectionOnClosingLatch,
-                                                 @Nullable HttpHeadersFactory headersFactory) throws Exception {
         HttpServerBuilder serverBuilder = HttpServers.forAddress(localAddress(0))
-                .protocols(applyHeadersFactory(h2PriorKnowledge, headersFactory));
+                .protocols(h2PriorKnowledge ? h2Default() : h1Default());
         if (filterFactory != null) {
             serverBuilder.appendServiceFilter(filterFactory);
         }
