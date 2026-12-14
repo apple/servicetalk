@@ -503,6 +503,9 @@ class H2PriorKnowledgeFeatureParityTest {
             assertThat(response.status(), is(OK));
             assertThat(response.headers().values(echoedTe), h2PriorKnowledge ?
                     containsIgnoreCase(TRAILERS) : containsIgnoreCase("foo", TRAILERS, "gzip, trailers", "bar"));
+            if (h2PriorKnowledge) {
+                assertThat(response.headers().contains(TE), is(false));
+            }
 
             for (String value : new String[]{"trailers", "foo,trailers", "foo, trailers", "trailers,foo",
                     "trailers, foo", "foo,trailers,bar", "foo, trailers, bar", "foo,\t trailers \t, bar",
@@ -518,6 +521,36 @@ class H2PriorKnowledgeFeatureParityTest {
             assertThat(response.status(), is(OK));
             assertThat(response.headers().values(echoedTe), h2PriorKnowledge ?
                     emptyIterable() : containsIgnoreCase(quoted));
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] keepTrailer={0}")
+    @ValueSource(booleans = {false, true})
+    void h2FiltersTeFromTrailers(boolean keepTrailer) throws Exception {
+        setUp(DEFAULT, true);
+        AtomicReference<HttpRequest> received = new AtomicReference<>();
+        try (ServerContext server = HttpServers.forAddress(localAddress(0)).protocols(h2Default())
+                .listenBlockingAndAwait((ctx, request, factory) -> {
+                    received.set(request);
+                    HttpResponse response = factory.ok().addTrailer(TE, TRAILERS);
+                    if (keepTrailer) {
+                        response.addTrailer("x-keep", "response");
+                    }
+                    return response;
+                });
+             BlockingHttpClient client = forSingleAddress(serverHostAndPort(server))
+                     .protocols(h2Default()).executionStrategy(clientExecutionStrategy).buildBlocking()) {
+            HttpRequest request = client.post("/").addHeader(TE, TRAILERS).addTrailer(TE, TRAILERS);
+            if (keepTrailer) {
+                request.addTrailer("x-keep", "request");
+            }
+            HttpResponse response = client.request(request);
+            assertThat(response.status(), is(OK));
+            assertThat(received.get().headers().values(TE), containsIgnoreCase(TRAILERS));
+            assertThat(received.get().trailers().contains(TE), is(false));
+            assertThat(response.trailers().contains(TE), is(false));
+            assertThat(received.get().trailers().contains("x-keep", "request"), is(keepTrailer));
+            assertThat(response.trailers().contains("x-keep", "response"), is(keepTrailer));
         }
     }
 

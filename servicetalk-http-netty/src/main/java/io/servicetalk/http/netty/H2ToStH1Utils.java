@@ -208,9 +208,9 @@ final class H2ToStH1Utils {
         throw new IllegalArgumentException("cookie '" + name + "': cookie is not allowed to end with ;");
     }
 
-    static Http2Headers h1HeadersToH2Headers(HttpHeaders h1Headers, boolean request) {
-        // Handle request TE separately so we can retain TE: trailers even when Connection lists TE.
-        // https://www.rfc-editor.org/rfc/rfc9113#section-8.2.2
+    static Http2Headers h1HeadersToH2Headers(HttpHeaders h1Headers, boolean requestHeaders) {
+        // Remove connection-specific fields named by Connection.
+        // https://www.rfc-editor.org/rfc/rfc9110#section-7.6.1
         Iterator<? extends CharSequence> connectionItr = h1Headers.valuesIterator(CONNECTION);
         while (connectionItr.hasNext()) {
             CharSequence value = connectionItr.next();
@@ -223,8 +223,7 @@ final class H2ToStH1Utils {
                     if (start < end) {
                         CharSequence option = value.subSequence(start, end);
                         // Removing Connection by name would also remove field lines the iterator has yet to visit.
-                        if (!contentEqualsIgnoreCase(option, CONNECTION) &&
-                                (!request || !contentEqualsIgnoreCase(option, TE))) {
+                        if (!contentEqualsIgnoreCase(option, CONNECTION) && !contentEqualsIgnoreCase(option, TE)) {
                             h1Headers.remove(option);
                         }
                     }
@@ -239,10 +238,12 @@ final class H2ToStH1Utils {
         h1Headers.remove(UPGRADE);
         h1Headers.remove(PROXY_CONNECTION);
 
-        if (request) {
+        // HTTP/2 permits TE only in request headers, with the value "trailers".
+        // https://www.rfc-editor.org/rfc/rfc9113#section-8.2.2
+        if (requestHeaders) {
             filterRequestTe(h1Headers);
         } else {
-            filterNonRequestTe(h1Headers);
+            h1Headers.remove(TE);
         }
 
         h1HeadersSplitCookieCrumbs(h1Headers);
@@ -254,45 +255,6 @@ final class H2ToStH1Utils {
         // validateNames=false: on this outbound path the names were already validated at the HTTP API layer when
         // they were added to h1Headers (HeaderUtils.validateToken), so ServiceTalkHttp2Headers must not re-validate.
         return new ServiceTalkHttp2Headers(h1Headers, true, false, false);
-    }
-
-    private static void filterNonRequestTe(HttpHeaders h1Headers) {
-        Iterator<? extends CharSequence> teItr = h1Headers.valuesIterator(TE);
-        boolean addTrailers = false;
-        while (teItr.hasNext()) {
-            final CharSequence teSequence = teItr.next();
-            if (addTrailers) {
-                teItr.remove();
-            } else {
-                int i = indexOf(teSequence, ',', 0);
-                if (i != -1) {
-                    int start = 0;
-                    do {
-                        if (contentEqualsIgnoreCase(teSequence.subSequence(start, i), TRAILERS)) {
-                            addTrailers = true;
-                            break;
-                        }
-                        start = i + 1;
-                        // Check if we need to skip OWS
-                        // https://www.rfc-editor.org/rfc/rfc9110.html#section-10.1.4
-                        if (start < teSequence.length() && teSequence.charAt(start) == ' ') {
-                            ++start;
-                        }
-                    } while (start < teSequence.length() && (i = indexOf(teSequence, ',', start)) != -1);
-
-                    if (!addTrailers && start < teSequence.length() &&
-                            contentEqualsIgnoreCase(teSequence.subSequence(start, teSequence.length()), TRAILERS)) {
-                        addTrailers = true;
-                    }
-                    teItr.remove();
-                } else if (!contentEqualsIgnoreCase(teSequence, TRAILERS)) {
-                    teItr.remove();
-                }
-            }
-        }
-        if (addTrailers) { // add after iteration to avoid concurrent modification.
-            h1Headers.add(TE, TRAILERS);
-        }
     }
 
     private static void filterRequestTe(HttpHeaders headers) {
