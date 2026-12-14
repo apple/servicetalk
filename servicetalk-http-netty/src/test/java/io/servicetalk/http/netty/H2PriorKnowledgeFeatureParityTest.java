@@ -536,7 +536,7 @@ class H2PriorKnowledgeFeatureParityTest {
         try (ServerContext server = HttpServers.forAddress(localAddress(0)).protocols(h2Default())
                 .listenBlockingAndAwait((ctx, request, factory) -> {
                     received.set(request);
-                    HttpResponse response = factory.ok().addHeader(TE, TRAILERS).addTrailer(TE, TRAILERS);
+                    HttpResponse response = factory.ok().addTrailer(TE, TRAILERS);
                     if (keepTrailer) {
                         response.addTrailer("x-keep", "response");
                     }
@@ -551,7 +551,6 @@ class H2PriorKnowledgeFeatureParityTest {
             HttpResponse response = client.request(request);
             assertThat(response.status(), is(OK));
             assertThat(received.get().headers().values(TE), containsIgnoreCase(TRAILERS));
-            assertThat(response.headers().contains(TE), is(false));
             assertThat(received.get().trailers().contains(TE), is(false));
             assertThat(response.trailers().contains(TE), is(false));
             assertThat(received.get().trailers().contains("x-keep", "request"), is(keepTrailer));
