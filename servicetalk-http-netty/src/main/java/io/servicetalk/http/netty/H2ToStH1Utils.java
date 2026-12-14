@@ -209,7 +209,7 @@ final class H2ToStH1Utils {
     }
 
     static Http2Headers h1HeadersToH2Headers(HttpHeaders h1Headers, boolean request) {
-        // Remove Connection and the fields it names. For requests, let the TE filter below handle "trailers".
+        // Handle request TE separately so we can retain TE: trailers even when Connection lists TE.
         // https://www.rfc-editor.org/rfc/rfc9113#section-8.2.2
         Iterator<? extends CharSequence> connectionItr = h1Headers.valuesIterator(CONNECTION);
         while (connectionItr.hasNext()) {
@@ -222,7 +222,7 @@ final class H2ToStH1Utils {
                     int end = trimTrailingOWS(value, start, i);
                     if (start < end) {
                         CharSequence option = value.subSequence(start, end);
-                        // Only the iterator can safely remove Connection while more field lines may follow.
+                        // Removing Connection by name would also remove field lines the iterator has yet to visit.
                         if (!contentEqualsIgnoreCase(option, CONNECTION) &&
                                 (!request || !contentEqualsIgnoreCase(option, TE))) {
                             h1Headers.remove(option);
@@ -242,7 +242,6 @@ final class H2ToStH1Utils {
         if (request) {
             filterRequestTe(h1Headers);
         } else {
-            // Preserve the existing filtering behavior for responses and trailer fields.
             filterNonRequestTe(h1Headers);
         }
 
@@ -326,7 +325,7 @@ final class H2ToStH1Utils {
     }
 
     private static int nextTeSeparator(CharSequence value, int i) {
-        // Transfer-coding parameters can contain quoted commas and escaped quotes.
+        // Quoted transfer-coding parameters may contain commas and escaped quotes.
         // https://www.rfc-editor.org/rfc/rfc9110#section-10.1.4
         boolean quoted = false;
         while (i < value.length()) {

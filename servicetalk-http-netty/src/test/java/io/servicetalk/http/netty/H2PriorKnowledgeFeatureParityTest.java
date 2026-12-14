@@ -491,7 +491,7 @@ class H2PriorKnowledgeFeatureParityTest {
         try (BlockingHttpClient client = forSingleAddress(HostAndPort.of(serverAddress))
                 .protocols(h2PriorKnowledge ? h2Default() : h1Default())
                 .executionStrategy(clientExecutionStrategy).buildBlocking()) {
-            // HTTP/1.1 echoes TE directly. For HTTP/2 observe the request independently of response filtering.
+            // Echo TE under a different name for HTTP/2 so response filtering cannot mask the request value.
             CharSequence echoedTe = h2PriorKnowledge ? RECEIVED_TE : TE;
             HttpRequest request = client.get("/");
             request.addHeader(CONNECTION, "TE");
