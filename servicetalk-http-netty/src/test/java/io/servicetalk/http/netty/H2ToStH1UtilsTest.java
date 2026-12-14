@@ -21,6 +21,7 @@ import io.servicetalk.http.api.HttpCookiePair;
 import io.servicetalk.http.api.HttpHeaders;
 import io.servicetalk.http.api.HttpHeadersFactory;
 
+import io.netty.handler.codec.http2.Http2Headers;
 import io.netty.util.AsciiString;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -31,12 +32,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
 
+import static io.netty.handler.codec.http.HttpHeaderValues.TRAILERS;
 import static io.netty.util.internal.PlatformDependent.hashCodeAscii;
 import static io.servicetalk.buffer.api.CharSequences.caseInsensitiveHashCode;
 import static io.servicetalk.http.api.HttpHeaderNames.ACCEPT_PATCH;
 import static io.servicetalk.http.api.HttpHeaderNames.CONNECTION;
 import static io.servicetalk.http.api.HttpHeaderNames.COOKIE;
 import static io.servicetalk.http.api.HttpHeaderNames.EXPIRES;
+import static io.servicetalk.http.api.HttpHeaderNames.TE;
 import static io.servicetalk.http.netty.H2ToStH1Utils.h1HeadersSplitCookieCrumbs;
 import static io.servicetalk.http.netty.H2ToStH1Utils.h1HeadersToH2Headers;
 import static io.servicetalk.http.netty.H2ToStH1Utils.invalidPathReason;
@@ -65,6 +68,32 @@ class H2ToStH1UtilsTest {
         headers.add(CONNECTION, " \tconn1 \t");
         headers.add("conn1", "value");
         assertThat(h1HeadersToH2Headers(headers).contains("conn1"), is(false));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] connection={0}")
+    @ValueSource(strings = {"conn1 , conn2", " \tconn1 \t,\t conn2 \t", "conn1,,conn2", "conn1, \t ,conn2",
+            ",conn1,conn2,"})
+    void h1HeadersToH2HeadersRemovesNamedHeadersAndIgnoresEmptyOptions(String connection) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(CONNECTION, connection);
+        headers.add("conn1", "one");
+        headers.add("conn2", "two");
+        headers.add("unrelated", "keep");
+
+        Http2Headers converted = h1HeadersToH2Headers(headers);
+        assertThat(converted.contains(CONNECTION), is(false));
+        assertThat(converted.contains("conn1"), is(false));
+        assertThat(converted.contains("conn2"), is(false));
+        assertThat(converted.get("unrelated"), equalTo("keep"));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] connection={0}")
+    @ValueSource(strings = {"TE", "TE , close"})
+    void h1HeadersToH2HeadersRemovesTeTrailersWhenNamedByConnection(String connection) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(CONNECTION, connection);
+        headers.add(TE, TRAILERS);
+        assertThat(h1HeadersToH2Headers(headers).contains(TE), is(false));
     }
 
     private static int bucketIndex(int hashCode) {
