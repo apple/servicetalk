@@ -217,6 +217,7 @@ class H2PriorKnowledgeFeatureParityTest {
     private static final CharSequence[] CONNECTION_HEADERS = {CONNECTION_HEADER1, CONNECTION_HEADER2,
             CONNECTION_HEADER3, CONNECTION_HEADER4};
     private static final String EXPECT_FAIL_HEADER = "please_fail_expect";
+    private static final String RECEIVED_TE = "x-received-te";
     private EventLoopGroup serverEventLoopGroup;
     private HttpExecutionStrategy clientExecutionStrategy;
     private boolean h2PriorKnowledge;
@@ -488,64 +489,39 @@ class H2PriorKnowledgeFeatureParityTest {
     @MethodSource("clientExecutors")
     void teHeaderOnlyAllowsTrailers(HttpTestExecutionStrategy strategy, boolean h2PriorKnowledge) throws Exception {
         setUp(strategy, h2PriorKnowledge);
-        // Newer versions of Netty validate at addition time so for using ServiceTalk headers, so we can add invalid
-        // headers and assert that ServiceTalk filters them.
+        // Use ServiceTalk headers so Netty does not reject the values before ServiceTalk can filter them.
         final HttpHeadersFactory headersFactory = DefaultHttpHeadersFactory.INSTANCE;
         InetSocketAddress serverAddress = bindHttpEchoServer(null, null, headersFactory);
         try (BlockingHttpClient client = forSingleAddress(HostAndPort.of(serverAddress))
                 .protocols(applyHeadersFactory(h2PriorKnowledge, headersFactory))
                 .executionStrategy(clientExecutionStrategy).buildBlocking()) {
-            // Test individual headers
+            // HTTP/1.1 echoes TE directly. For HTTP/2 observe the request independently of response filtering.
+            CharSequence echoedTe = h2PriorKnowledge ? RECEIVED_TE : TE;
             HttpRequest request = client.get("/");
             request.addHeader(CONNECTION, "TE");
             request.addHeader(TE, "foo");
             request.addHeader(TE, TRAILERS);
+            request.addHeader(TE, "gzip, trailers");
             request.addHeader(TE, "bar");
             HttpResponse response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase("foo", TRAILERS, "bar"));
+            assertThat(response.status(), is(OK));
+            assertThat(response.headers().values(echoedTe), h2PriorKnowledge ?
+                    containsIgnoreCase(TRAILERS) : containsIgnoreCase("foo", TRAILERS, "gzip, trailers", "bar"));
 
-            // Test single header value, comma separated trailers last
-            request = client.get("/");
-            request.addHeader(TE, "foo," + TRAILERS);
-            response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase("foo," + TRAILERS));
+            for (String value : new String[]{"trailers", "foo,trailers", "foo, trailers", "trailers,foo",
+                    "trailers, foo", "foo,trailers,bar", "foo, trailers, bar", "foo,\t trailers \t, bar",
+                    "gzip,  trailers", "foo;param=\"a,b\", trailers"}) {
+                response = client.request(client.get("/").addHeader(TE, value));
+                assertThat(value, response.status(), is(OK));
+                assertThat(value, response.headers().values(echoedTe),
+                        containsIgnoreCase(h2PriorKnowledge ? TRAILERS : value));
+            }
 
-            // Test single header value, comma separated trailers last with OWS
-            request = client.get("/");
-            request.addHeader(TE, "foo, " + TRAILERS);
-            response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase("foo, " + TRAILERS));
-
-            // Test single header value, comma separated trailers first
-            request = client.get("/");
-            request.addHeader(TE, TRAILERS + ",foo");
-            response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase(TRAILERS + ",foo"));
-
-            // Test single header value, comma separated trailers first with OWS
-            request = client.get("/");
-            request.addHeader(TE, TRAILERS + ", foo");
-            response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase(TRAILERS + ", foo"));
-
-            // Test single header value, comma separated trailers middle
-            request = client.get("/");
-            request.addHeader(TE, "foo," + TRAILERS + ",bar");
-            response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase("foo," + TRAILERS + ",bar"));
-
-            // Test single header value, comma separated trailers middle with OWS
-            request = client.get("/");
-            request.addHeader(TE, "foo, " + TRAILERS + ", bar");
-            response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase("foo, " + TRAILERS + ", bar"));
+            String quoted = "foo;param=\"a,trailers,b\"";
+            response = client.request(client.get("/").addHeader(CONNECTION, "TE").addHeader(TE, quoted));
+            assertThat(response.status(), is(OK));
+            assertThat(response.headers().values(echoedTe), h2PriorKnowledge ?
+                    emptyIterable() : containsIgnoreCase(quoted));
         }
     }
 
@@ -2028,6 +2004,9 @@ class H2PriorKnowledgeFeatureParityTest {
                         resp.setHeader(TRANSFER_ENCODING, transferEncoding);
                     }
                     resp.headers().set(COOKIE, request.headers().valuesIterator(COOKIE));
+                    if (h2PriorKnowledge) {
+                        resp.headers().set(RECEIVED_TE, request.headers().valuesIterator(TE));
+                    }
                     resp.headers().set(TE, request.headers().valuesIterator(TE));
                     return succeeded(resp);
                 }).toFuture().get();

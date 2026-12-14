@@ -209,34 +209,28 @@ final class H2ToStH1Utils {
     }
 
     static Http2Headers h1HeadersToH2Headers(HttpHeaders h1Headers, boolean request) {
-
         // Remove Connection and the fields it names. For requests, let the TE filter below handle "trailers".
         // https://www.rfc-editor.org/rfc/rfc9113#section-8.2.2
         Iterator<? extends CharSequence> connectionItr = h1Headers.valuesIterator(CONNECTION);
-        if (connectionItr.hasNext()) {
-            do {
-                CharSequence connectionHeader = connectionItr.next();
-                connectionItr.remove();
-                int start = 0;
-                for (int i = 0; i <= connectionHeader.length(); ++i) {
-                    if (i == connectionHeader.length() || connectionHeader.charAt(i) == ',') {
-                        int end = i;
-                        while (start < end && isOWSChar(connectionHeader.charAt(start))) {
-                            ++start;
+        while (connectionItr.hasNext()) {
+            CharSequence value = connectionItr.next();
+            connectionItr.remove();
+            int start = 0;
+            for (int i = 0; i <= value.length(); ++i) {
+                if (i == value.length() || value.charAt(i) == ',') {
+                    start = skipOWS(value, start, i);
+                    int end = trimTrailingOWS(value, start, i);
+                    if (start < end) {
+                        CharSequence option = value.subSequence(start, end);
+                        // Only the iterator can safely remove Connection while more field lines may follow.
+                        if (!contentEqualsIgnoreCase(option, CONNECTION) &&
+                                (!request || !contentEqualsIgnoreCase(option, TE))) {
+                            h1Headers.remove(option);
                         }
-                        while (end > start && isOWSChar(connectionHeader.charAt(end - 1))) {
-                            --end;
-                        }
-                        if (start < end) {
-                            CharSequence option = connectionHeader.subSequence(start, end);
-                            if (!request || !contentEqualsIgnoreCase(option, TE)) {
-                                h1Headers.remove(option);
-                            }
-                        }
-                        start = i + 1;
                     }
+                    start = i + 1;
                 }
-            } while (connectionItr.hasNext());
+            }
         }
 
         // remove other illegal headers
@@ -245,7 +239,25 @@ final class H2ToStH1Utils {
         h1Headers.remove(UPGRADE);
         h1Headers.remove(PROXY_CONNECTION);
 
-        // Only "trailers" is allowed in TE (https://www.rfc-editor.org/rfc/rfc9113#section-8.2.2).
+        if (request) {
+            filterRequestTe(h1Headers);
+        } else {
+            // Preserve the existing filtering behavior for responses and trailer fields.
+            filterNonRequestTe(h1Headers);
+        }
+
+        h1HeadersSplitCookieCrumbs(h1Headers);
+        if (h1Headers.isEmpty()) {
+            return new DefaultHttp2Headers(false, 0);
+        }
+
+        // These will be used by the netty encoder so we need to make sure when we give it keys they're lower cased.
+        // validateNames=false: on this outbound path the names were already validated at the HTTP API layer when
+        // they were added to h1Headers (HeaderUtils.validateToken), so ServiceTalkHttp2Headers must not re-validate.
+        return new ServiceTalkHttp2Headers(h1Headers, true, false, false);
+    }
+
+    private static void filterNonRequestTe(HttpHeaders h1Headers) {
         Iterator<? extends CharSequence> teItr = h1Headers.valuesIterator(TE);
         boolean addTrailers = false;
         while (teItr.hasNext()) {
@@ -282,16 +294,67 @@ final class H2ToStH1Utils {
         if (addTrailers) { // add after iteration to avoid concurrent modification.
             h1Headers.add(TE, TRAILERS);
         }
+    }
 
-        h1HeadersSplitCookieCrumbs(h1Headers);
-        if (h1Headers.isEmpty()) {
-            return new DefaultHttp2Headers(false, 0);
+    private static void filterRequestTe(HttpHeaders headers) {
+        Iterator<? extends CharSequence> values = headers.valuesIterator(TE);
+        while (values.hasNext()) {
+            CharSequence value = values.next();
+            if (!values.hasNext() && contentEqualsIgnoreCase(value, TRAILERS)) {
+                return;
+            }
+            if (containsTrailers(value)) {
+                headers.set(TE, TRAILERS);
+                return;
+            }
+            values.remove();
         }
+    }
 
-        // These will be used by the netty encoder so we need to make sure when we give it keys they're lower cased.
-        // validateNames=false: on this outbound path the names were already validated at the HTTP API layer when
-        // they were added to h1Headers (HeaderUtils.validateToken), so ServiceTalkHttp2Headers must not re-validate.
-        return new ServiceTalkHttp2Headers(h1Headers, true, false, false);
+    private static boolean containsTrailers(CharSequence value) {
+        int start = 0;
+        while (start < value.length()) {
+            int comma = nextTeSeparator(value, start);
+            start = skipOWS(value, start, comma);
+            int end = trimTrailingOWS(value, start, comma);
+            if (end - start == TRAILERS.length() && TRAILERS.regionMatches(true, 0, value, start, TRAILERS.length())) {
+                return true;
+            }
+            start = comma + 1;
+        }
+        return false;
+    }
+
+    private static int nextTeSeparator(CharSequence value, int i) {
+        // Transfer-coding parameters can contain quoted commas and escaped quotes.
+        // https://www.rfc-editor.org/rfc/rfc9110#section-10.1.4
+        boolean quoted = false;
+        while (i < value.length()) {
+            char c = value.charAt(i);
+            if (c == '"') {
+                quoted = !quoted;
+            } else if (quoted && c == '\\') {
+                ++i;
+            } else if (!quoted && c == ',') {
+                return i;
+            }
+            ++i;
+        }
+        return value.length();
+    }
+
+    private static int skipOWS(CharSequence value, int start, int end) {
+        while (start < end && isOWSChar(value.charAt(start))) {
+            ++start;
+        }
+        return start;
+    }
+
+    private static int trimTrailingOWS(CharSequence value, int start, int end) {
+        while (end > start && isOWSChar(value.charAt(end - 1))) {
+            --end;
+        }
+        return end;
     }
 
     private static boolean isOWSChar(char value) {

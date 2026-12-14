@@ -99,12 +99,21 @@ class H2ToStH1UtilsTest {
         assertThat(converted.getAll(TE), containsIgnoreCase(TRAILERS));
     }
 
-    @Test
-    void h1HeadersToH2HeadersFiltersUnsupportedTeWhenNamedByConnection() {
+    @ParameterizedTest(name = "{displayName} [{index}] te={0}")
+    @ValueSource(strings = {"gzip", "example;param=\"a,trailers,b\"", "example;param=\"a,trailers,b\", gzip"})
+    void h1HeadersToH2HeadersFiltersUnsupportedTeWhenNamedByConnection(String te) {
         HttpHeaders headers = H1_FACTORY.newHeaders();
         headers.add(CONNECTION, "TE");
-        headers.add(TE, "gzip");
+        headers.add(TE, te);
         assertThat(h1HeadersToH2Headers(headers, true).contains(TE), is(false));
+    }
+
+    @Test
+    void h1HeadersToH2HeadersRemovesUnsupportedTeOutsideRequests() {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(TE, "gzip");
+        headers.add(TE, "gzip, compress,deflate");
+        assertThat(h1HeadersToH2Headers(headers, false).contains(TE), is(false));
     }
 
     @Test
@@ -113,6 +122,51 @@ class H2ToStH1UtilsTest {
         headers.add(CONNECTION, "TE , close");
         headers.add(TE, TRAILERS);
         assertThat(h1HeadersToH2Headers(headers, false).contains(TE), is(false));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] te={0}")
+    @ValueSource(strings = {"trailers", " \tTraILers \t", "trailers , gzip", "gzip,\ttrailers", "gzip,  trailers",
+            "gzip, trailers \t", ", \t, TraILers \t, ,", "gzip;foo=\"a,b\";q=0.5,\ttrailers",
+            "gzip;foo=\"a\\\\\", trailers", "trailers, trailers"})
+    void h1HeadersToH2HeadersKeepsTrailersInTeList(String te) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(TE, te);
+        assertThat(h1HeadersToH2Headers(headers, true).getAll(TE), containsIgnoreCase(TRAILERS));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] te={0}")
+    @ValueSource(strings = {"", " ,\t,", "compress", "gzip trailers", "xtrailers", "trailers;q=0.5",
+            "gzip;foo=\"a,trailers,b\"", "gzip;foo=\"a\\\",trailers,b\"", "gzip;foo=\"a,trailers", "gzip;foo=\"a\\"})
+    void h1HeadersToH2HeadersRequiresStandaloneTrailers(String te) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(TE, te);
+        assertThat(h1HeadersToH2Headers(headers, true).contains(TE), is(false));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] te={0}")
+    @ValueSource(strings = {"trailers", "gzip, trailers", "gzip"})
+    void h1HeadersToH2HeadersEmitsTrailersOnceAcrossTeFields(String te) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(TE, te);
+        headers.add(TE, TRAILERS);
+        assertThat(h1HeadersToH2Headers(headers, true).getAll(TE), containsIgnoreCase(TRAILERS));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] connection={0}")
+    @ValueSource(strings = {"Connection, conn1", "cOnNeCtIoN \t, conn1"})
+    void h1HeadersToH2HeadersProcessesAllConnectionFieldsWhenConnectionNamesItself(String connection) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(CONNECTION, connection);
+        headers.add(CONNECTION, "conn2");
+        headers.add("conn1", "one");
+        headers.add("conn2", "two");
+        headers.add("unrelated", "keep");
+
+        Http2Headers converted = h1HeadersToH2Headers(headers, true);
+        assertThat(converted.contains(CONNECTION), is(false));
+        assertThat(converted.contains("conn1"), is(false));
+        assertThat(converted.contains("conn2"), is(false));
+        assertThat(converted.get("unrelated"), equalTo("keep"));
     }
 
     private static int bucketIndex(int hashCode) {
