@@ -209,8 +209,8 @@ final class H2ToStH1Utils {
     }
 
     static Http2Headers h1HeadersToH2Headers(HttpHeaders h1Headers, boolean request) {
-        // Remove Connection and the fields it names. TE is handled separately below.
-        // https://www.rfc-editor.org/rfc/rfc9113#section-8.2.2
+        // Remove connection-specific fields named by Connection.
+        // https://www.rfc-editor.org/rfc/rfc9110#section-7.6.1
         Iterator<? extends CharSequence> connectionItr = h1Headers.valuesIterator(CONNECTION);
         while (connectionItr.hasNext()) {
             CharSequence value = connectionItr.next();
@@ -222,7 +222,7 @@ final class H2ToStH1Utils {
                     int end = trimTrailingOWS(value, start, i);
                     if (start < end) {
                         CharSequence option = value.subSequence(start, end);
-                        // Only the iterator can safely remove Connection while more field lines may follow.
+                        // Removing Connection by name would also remove field lines the iterator has yet to visit.
                         if (!contentEqualsIgnoreCase(option, CONNECTION) && !contentEqualsIgnoreCase(option, TE)) {
                             h1Headers.remove(option);
                         }
@@ -238,7 +238,7 @@ final class H2ToStH1Utils {
         h1Headers.remove(UPGRADE);
         h1Headers.remove(PROXY_CONNECTION);
 
-        // HTTP/2 permits TE only in requests, and only with the value "trailers".
+        // HTTP/2 permits TE only in request headers, with the value "trailers".
         // https://www.rfc-editor.org/rfc/rfc9113#section-8.2.2
         if (request) {
             filterRequestTe(h1Headers);
@@ -287,7 +287,7 @@ final class H2ToStH1Utils {
     }
 
     private static int nextTeSeparator(CharSequence value, int i) {
-        // Transfer-coding parameters can contain quoted commas and escaped quotes.
+        // Quoted transfer-coding parameters may contain commas and escaped quotes.
         // https://www.rfc-editor.org/rfc/rfc9110#section-10.1.4
         boolean quoted = false;
         while (i < value.length()) {
