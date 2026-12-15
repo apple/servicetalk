@@ -41,6 +41,9 @@ import java.nio.charset.UnsupportedCharsetException;
 /**
  * An arbitrary and sequential accessible sequence of zero or more bytes (octets). This interface provides an abstract
  * view for one or more primitive byte arrays ({@code byte[]}) and {@link ByteBuffer NIO buffers}.
+ * <p>
+ * Methods without an {@code LE} suffix use big-endian byte order, whatever the order of a wrapped
+ * {@link ByteBuffer}.
  */
 public interface Buffer {
     /**

@@ -29,6 +29,7 @@ import io.servicetalk.transport.api.ServerContext;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.net.InetSocketAddress;
 import javax.annotation.Nullable;
 
 import static io.servicetalk.http.api.HttpHeaderNames.HOST;
@@ -37,6 +38,7 @@ import static io.servicetalk.http.api.HttpSerializers.textSerializerUtf8;
 import static io.servicetalk.http.netty.HttpClients.forSingleAddress;
 import static io.servicetalk.http.netty.HttpProtocolConfigs.h1Default;
 import static io.servicetalk.http.netty.HttpProtocolConfigs.h2Default;
+import static io.servicetalk.http.netty.InternalServiceDiscoverers.mappingServiceDiscoverer;
 import static io.servicetalk.transport.netty.internal.AddressUtils.localAddress;
 import static io.servicetalk.transport.netty.internal.AddressUtils.serverHostAndPort;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -99,6 +101,20 @@ class HostHeaderHttpRequesterFilterTest {
     void ipv6IsEscaped(HttpVersionConfig httpVersionConfig) throws Exception {
         this.httpVersionConfig = httpVersionConfig;
         doHostHeaderTest("::1", "[::1]");
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}]: protocol={0}")
+    @EnumSource(value = HttpVersionConfig.class, names = {"HTTP_1_1", "HTTP_2_0"})
+    void mixedIpv6AddressPreservesHostHeader(HttpVersionConfig httpVersionConfig) throws Exception {
+        this.httpVersionConfig = httpVersionConfig;
+        try (ServerContext context = buildServer();
+             BlockingHttpClient client = forSingleAddress(
+                     mappingServiceDiscoverer((HostAndPort unused) -> (InetSocketAddress) context.listenAddress(),
+                             "to the test server"), HostAndPort.of("[2001:db8::192.0.2.1]", 8080))
+                     .protocols(httpVersionConfig.config())
+                     .buildBlocking()) {
+            assertResponse(client, null, "[2001:db8::192.0.2.1]:8080");
+        }
     }
 
     private void doHostHeaderTest(String hostHeader, String expectedValue) throws Exception {

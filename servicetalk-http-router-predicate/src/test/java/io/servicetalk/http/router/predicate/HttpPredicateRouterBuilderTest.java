@@ -42,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -130,6 +131,55 @@ class HttpPredicateRouterBuilderTest extends BaseHttpPredicateRouterBuilderTest 
         assertSame(responseA, service.handle(ctx, request, reqRespFactory));
 
         when(request.path()).thenReturn("/abcd");
+        assertSame(fallbackResponse, service.handle(ctx, request, reqRespFactory));
+    }
+
+    @Test
+    void testWhenPathIsOneOfEmpty() {
+        final StreamingHttpService service = new HttpPredicateRouterBuilder()
+                .whenPathIsOneOf().thenRouteTo(serviceA)
+                .buildStreaming();
+
+        when(request.path()).thenReturn("/anything");
+        assertSame(responseA, service.handle(ctx, request, reqRespFactory));
+    }
+
+    @Test
+    void testWhenPathIsOneOfMany() {
+        final String[] paths = new String[256];
+        for (int i = 0; i < paths.length; ++i) {
+            paths[i] = "/path-" + i;
+        }
+        final StreamingHttpService service = new HttpPredicateRouterBuilder()
+                .whenPathIsOneOf(paths).thenRouteTo(serviceA)
+                .when((ctx, req) -> true).thenRouteTo(fallbackService)
+                .buildStreaming();
+
+        when(request.path()).thenReturn(paths[0]);
+        assertSame(responseA, service.handle(ctx, request, reqRespFactory));
+        when(request.path()).thenReturn(paths[128]);
+        assertSame(responseA, service.handle(ctx, request, reqRespFactory));
+        when(request.path()).thenReturn(paths[255]);
+        assertSame(responseA, service.handle(ctx, request, reqRespFactory));
+        when(request.path()).thenReturn("/path-256");
+        assertSame(fallbackResponse, service.handle(ctx, request, reqRespFactory));
+        verify(request, times(4)).path();
+    }
+
+    @Test
+    void testWhenPathIsOneOfCapturesPaths() {
+        final String[] paths = {"/abc", "/def", "/def"};
+        final StreamingHttpService service = new HttpPredicateRouterBuilder()
+                .whenPathIsOneOf(paths).thenRouteTo(serviceA)
+                .when((ctx, req) -> true).thenRouteTo(fallbackService)
+                .buildStreaming();
+        paths[0] = "/ghi";
+
+        when(request.path()).thenReturn("/abc");
+        assertSame(responseA, service.handle(ctx, request, reqRespFactory));
+        when(request.path()).thenReturn("/def");
+        assertSame(responseA, service.handle(ctx, request, reqRespFactory));
+        when(request.path()).thenReturn("/ghi");
         assertSame(fallbackResponse, service.handle(ctx, request, reqRespFactory));
     }
 

@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -565,9 +565,9 @@ abstract class AbstractBuffer implements Buffer {
         int bStartIndex = that.readerIndex();
         final int longCount = readableBytes >>> 3;
         final int byteCount = readableBytes & 7;
-        // TODO(scott): take into account endianness? we currently don't have order() on Buffer.
+        // The *LE getters don't depend on the byte order of a wrapped or swapped buffer, so use them on both sides.
         for (int i = longCount; i > 0; --i) {
-            if (getLong(aStartIndex) != that.getLong(bStartIndex)) {
+            if (getLongLE(aStartIndex) != that.getLongLE(bStartIndex)) {
                 return false;
             }
             aStartIndex += 8;
@@ -588,15 +588,15 @@ abstract class AbstractBuffer implements Buffer {
     @Override
     public int hashCode() {
         final int aLen = readableBytes();
-        final int longCount = aLen >>> 3;
+        final int intCount = aLen >>> 2;
         final int byteCount = aLen & 3;
 
         int hashCode = EMPTY_BUFFER_HASH_CODE;
         int arrayIndex = readerIndex;
-        // TODO(scott): take into account endianness? we currently don't have order() on Buffer.
-        for (int i = longCount; i > 0; --i) {
-            hashCode = 31 * hashCode + Long.hashCode(getLong(arrayIndex));
-            arrayIndex += 8;
+        // Netty-backed Buffers use the same hash over big-endian integers and the remaining bytes.
+        for (int i = intCount; i > 0; --i) {
+            hashCode = 31 * hashCode + getInt(arrayIndex);
+            arrayIndex += 4;
         }
 
         for (int i = byteCount; i > 0; --i) {

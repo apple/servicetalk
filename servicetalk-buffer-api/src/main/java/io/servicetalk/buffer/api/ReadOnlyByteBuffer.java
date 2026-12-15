@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018-2019 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -39,13 +39,14 @@ import java.nio.charset.Charset;
 import static io.servicetalk.buffer.api.EmptyBuffer.EMPTY_BUFFER;
 import static java.nio.ByteBuffer.allocate;
 import static java.nio.ByteBuffer.allocateDirect;
+import static java.nio.ByteOrder.BIG_ENDIAN;
 
 final class ReadOnlyByteBuffer extends AbstractBuffer {
     private final ByteBuffer buffer;
 
     ReadOnlyByteBuffer(ByteBuffer buffer) {
         super(0, buffer.remaining());
-        this.buffer = sliceAndPreserveOrder(buffer);
+        this.buffer = buffer.slice().order(BIG_ENDIAN);
     }
 
     @Override
@@ -424,13 +425,7 @@ final class ReadOnlyByteBuffer extends AbstractBuffer {
     private ByteBuffer sliceByteBuffer0(int index, int length) {
         ByteBuffer duplicate = buffer.duplicate();
         duplicate.position(index).limit(index + length);
-        return sliceAndPreserveOrder(duplicate);
-    }
-
-    // ByteBuffer.slice() drops the source's byte order (always returns BIG_ENDIAN). Restore it so LE-source buffers
-    // keep reading LE after a slice.
-    private static ByteBuffer sliceAndPreserveOrder(ByteBuffer buffer) {
-        return buffer.slice().order(buffer.order());
+        return duplicate.slice();
     }
 
     @Override

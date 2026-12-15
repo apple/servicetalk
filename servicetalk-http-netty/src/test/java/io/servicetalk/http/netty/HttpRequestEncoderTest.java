@@ -56,7 +56,6 @@ import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
-import io.netty.channel.socket.ChannelInputShutdownReadComplete;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.util.ReferenceCountUtil;
@@ -514,14 +513,12 @@ class HttpRequestEncoderTest extends HttpEncoderTest<HttpRequestMetaData> {
                                                 .andThen(channel2 -> channel2.pipeline()
                                                         .addLast(new ChannelInboundHandlerAdapter() {
                                                             @Override
-                                                            public void userEventTriggered(ChannelHandlerContext ctx,
-                                                                                           Object evt) {
-                                                                // Propagate the user event in the pipeline before
-                                                                // triggering the test condition.
-                                                                ctx.fireUserEventTriggered(evt);
-                                                                if (evt instanceof ChannelInputShutdownReadComplete) {
-                                                                    serverCloseTrigger.onComplete();
-                                                                }
+                                                            public void channelInactive(ChannelHandlerContext ctx) {
+                                                                // A reset closes the channel instead of emitting
+                                                                // ChannelInputShutdownReadComplete. Propagate the event
+                                                                // in the pipeline before triggering the test condition.
+                                                                ctx.fireChannelInactive();
+                                                                serverCloseTrigger.onComplete();
                                                             }
                                                         })), defaultStrategy(), HTTP_1_1, connectionObserver, true,
                                         __ -> false);
@@ -533,7 +530,7 @@ class HttpRequestEncoderTest extends HttpEncoderTest<HttpRequestMetaData> {
             Channel serverChannel = serverChannelRef.get();
             assertNotNull(serverChannel);
             assumeFalse(serverChannel instanceof NioSocketChannel,
-                    "Windows doesn't emit ChannelInputShutdownReadComplete. Investigation Required.");
+                    "Only native transports close the channel on a reset.");
             ((SocketChannel) serverChannel).config().setSoLinger(0);
             serverChannel.close(); // Close and send RST concurrently with client write
 

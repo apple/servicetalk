@@ -1,5 +1,5 @@
 /*
- * Copyright © 2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2021-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,7 +17,6 @@ package io.servicetalk.http.netty;
 
 import io.servicetalk.client.api.ConnectionFactoryFilter;
 import io.servicetalk.client.api.DelegatingConnectionFactory;
-import io.servicetalk.concurrent.Cancellable;
 import io.servicetalk.concurrent.api.Single;
 import io.servicetalk.concurrent.api.test.StepVerifiers;
 import io.servicetalk.context.api.ContextMap;
@@ -38,14 +37,12 @@ import io.servicetalk.transport.api.TransportObserver;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
-import java.nio.channels.ClosedChannelException;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import javax.annotation.Nullable;
 
 import static io.servicetalk.concurrent.api.Publisher.from;
@@ -162,24 +159,17 @@ class H2ResponseCancelTest extends AbstractNettyHttpServerTest {
         requester.request(newRequest(requester, "first")).subscribe(responses::add);
         firstRequestReceivedLatch.await();
 
-        AtomicReference<Cancellable> cancellable = new AtomicReference<>();
         StepVerifiers.create(requester.request(newRequest(requester, "second"))
                         .whenOnSuccess(responses::add)) // Add response to the queue to verify that we never receive it
-                .expectCancellableConsumed(cancellable::set)
                 .then(() -> {
                     try {
                         secondRequestReceivedLatch.await();
-                        cancellable.get().cancel(); // If I use thenCancel() the current then(Runnable) does not run
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         throwException(e);
                     }
                 })
-                // FIXME: use thenCancel() after await() instead of cancelling from inside then(...) + expectError()
-                // https://github.com/apple/servicetalk/issues/1492
-                // We can get a channel exception if cancel closes the stream before request payload terminates.
-                // Terminal signal is not guaranteed after cancel.
-                .expectError(ClosedChannelException.class)
+                .thenCancel()
                 .verify();
 
         assertThat("Unexpected responses", responses, is(empty()));

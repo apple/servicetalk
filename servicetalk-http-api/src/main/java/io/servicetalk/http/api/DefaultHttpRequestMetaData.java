@@ -443,19 +443,13 @@ class DefaultHttpRequestMetaData extends AbstractHttpMetaData implements HttpReq
             sb.append(prefixChar).append(encodedKey);
             List<String> values = next.getValue();
             if (values != null) {
-                Iterator<String> valuesItr = values.iterator();
-                if (valuesItr.hasNext()) {
-                    String value = valuesItr.next();
+                for (int i = 0; i < values.size(); ++i) {
+                    if (i > 0) {
+                        sb.append('&').append(encodedKey);
+                    }
+                    String value = values.get(i);
                     if (value != null) {
                         sb.append('=').append(encodeComponent(QUERY_VALUE, value, REQUEST_TARGET_CHARSET, true));
-                        while (valuesItr.hasNext()) {
-                            value = valuesItr.next();
-                            sb.append('&').append(encodedKey);
-                            if (value != null) {
-                                sb.append('=')
-                                        .append(encodeComponent(QUERY_VALUE, value, REQUEST_TARGET_CHARSET, true));
-                            }
-                        }
                     }
                 }
             }
