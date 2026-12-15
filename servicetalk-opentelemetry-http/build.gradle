@@ -35,6 +35,7 @@ dependencies {
   implementation project(":servicetalk-concurrent")
   implementation project(":servicetalk-concurrent-api")
   implementation project(":servicetalk-concurrent-api-internal")
+  implementation project(':servicetalk-context-api')
   implementation project(":servicetalk-http-utils")
   implementation project(":servicetalk-transport-api")
   implementation "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api"
@@ -63,6 +64,7 @@ dependencies {
   testImplementation "com.google.protobuf:protobuf-java"
   testImplementation "io.opentelemetry:opentelemetry-sdk"
   testImplementation "io.opentelemetry:opentelemetry-sdk-common"
+  testImplementation "io.opentelemetry:opentelemetry-sdk-metrics"
   testImplementation "io.opentelemetry:opentelemetry-sdk-trace"
   testImplementation "io.opentelemetry:opentelemetry-sdk-testing"
   testImplementation "io.opentelemetry.semconv:opentelemetry-semconv"

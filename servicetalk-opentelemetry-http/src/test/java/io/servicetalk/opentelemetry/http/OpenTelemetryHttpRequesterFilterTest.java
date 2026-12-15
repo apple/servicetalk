@@ -17,6 +17,7 @@
 package io.servicetalk.opentelemetry.http;
 
 import io.servicetalk.client.api.TransportObserverConnectionFactoryFilter;
+import io.servicetalk.concurrent.api.AsyncContext;
 import io.servicetalk.concurrent.api.Single;
 import io.servicetalk.http.api.HttpClient;
 import io.servicetalk.http.api.HttpRequest;
@@ -75,6 +76,7 @@ import static io.opentelemetry.semconv.ServerAttributes.SERVER_ADDRESS;
 import static io.opentelemetry.semconv.ServerAttributes.SERVER_PORT;
 import static io.opentelemetry.semconv.UrlAttributes.URL_FULL;
 import static io.servicetalk.concurrent.api.Single.succeeded;
+import static io.servicetalk.http.api.HttpContextKeys.HTTP_ROUTE;
 import static io.servicetalk.http.api.HttpHeaderNames.HOST;
 import static io.servicetalk.log4j2.mdc.utils.LoggerStringWriter.assertContainsMdcPair;
 import static io.servicetalk.opentelemetry.http.AbstractOpenTelemetryFilter.PEER_SERVICE;
@@ -731,6 +733,36 @@ class OpenTelemetryHttpRequesterFilterTest {
             assertThat(otelTesting.getSpans()).hasSize(4);
             assertThat(spansOfKind(SpanKind.CLIENT)).hasSize(2)
                     .allMatch(span -> !span.getParentSpanContext().isValid());
+        }
+    }
+
+    @Test
+    void routePublishedWhileHandlingDoesNotRenameClientSpans() throws Exception {
+        OpenTelemetry openTelemetry = otelTesting.getOpenTelemetry();
+        try (ServerContext backend = buildServer(false, true);
+             HttpClient backendClient = clientBuilder(false, backend)
+                     .appendClientFilter(new OpenTelemetryHttpRequesterFilter.Builder()
+                             .openTelemetry(openTelemetry).build())
+                     .build();
+             ServerContext proxy = TestUtils.httpServerBuilder(false)
+                     .appendServiceFilter(new OpenTelemetryHttpServiceFilter.Builder()
+                             .openTelemetry(openTelemetry).build())
+                     .listenAndAwait((ctx, request, responseFactory) -> {
+                         AsyncContext.put(HTTP_ROUTE, "/v1/things/{id}");
+                         return backendClient.request(backendClient.get("/backend")).map(r -> responseFactory.ok());
+                     });
+             HttpClient frontClient = clientBuilder(false, proxy)
+                     .appendClientFilter(new OpenTelemetryHttpRequesterFilter.Builder()
+                             .openTelemetry(openTelemetry).build())
+                     .build()) {
+            frontClient.request(frontClient.get("/front")).toFuture().get();
+            awaitAtLeastSpans(otelTesting, 4);
+
+            otelTesting.assertTraces().hasTracesSatisfyingExactly(ta -> ta.hasSpansSatisfyingExactly(
+                    span -> span.hasKind(SpanKind.CLIENT).hasName("GET"),
+                    span -> span.hasKind(SpanKind.SERVER),
+                    span -> span.hasKind(SpanKind.CLIENT).hasName("GET"),
+                    span -> span.hasKind(SpanKind.SERVER)));
         }
     }
 

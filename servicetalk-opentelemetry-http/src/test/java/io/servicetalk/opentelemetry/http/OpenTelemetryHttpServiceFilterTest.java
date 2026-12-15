@@ -1,5 +1,5 @@
 /*
- * Copyright © 2022 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2022-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,6 +18,7 @@ package io.servicetalk.opentelemetry.http;
 
 import io.servicetalk.buffer.api.Buffer;
 import io.servicetalk.buffer.api.ReadOnlyBufferAllocators;
+import io.servicetalk.concurrent.api.AsyncContext;
 import io.servicetalk.concurrent.api.Publisher;
 import io.servicetalk.concurrent.api.Single;
 import io.servicetalk.http.api.Http2Exception;
@@ -26,6 +27,7 @@ import io.servicetalk.http.api.HttpExecutionStrategies;
 import io.servicetalk.http.api.HttpExecutionStrategy;
 import io.servicetalk.http.api.HttpHeaders;
 import io.servicetalk.http.api.HttpRequest;
+import io.servicetalk.http.api.HttpRequestMethod;
 import io.servicetalk.http.api.HttpResponse;
 import io.servicetalk.http.api.HttpResponseStatus;
 import io.servicetalk.http.api.HttpServerBuilder;
@@ -36,6 +38,8 @@ import io.servicetalk.http.api.StreamingHttpRequest;
 import io.servicetalk.http.api.StreamingHttpResponse;
 import io.servicetalk.http.api.StreamingHttpResponseFactory;
 import io.servicetalk.http.api.StreamingHttpService;
+import io.servicetalk.http.api.StreamingHttpServiceFilter;
+import io.servicetalk.http.api.StreamingHttpServiceFilterFactory;
 import io.servicetalk.http.netty.HttpLifecycleObserverServiceFilter;
 import io.servicetalk.http.utils.HttpRequestAutoDrainingServiceFilter;
 import io.servicetalk.log4j2.mdc.utils.LoggerStringWriter;
@@ -50,16 +54,26 @@ import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
 import io.opentelemetry.context.propagation.TextMapSetter;
+import io.opentelemetry.instrumentation.api.instrumenter.Instrumenter;
+import io.opentelemetry.instrumentation.api.instrumenter.SpanKindExtractor;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.testing.assertj.SpanDataAssert;
 import io.opentelemetry.sdk.testing.junit5.OpenTelemetryExtension;
+import io.opentelemetry.sdk.trace.ReadWriteSpan;
+import io.opentelemetry.sdk.trace.ReadableSpan;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.SpanProcessor;
 import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.semconv.HttpAttributes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -84,6 +98,7 @@ import static io.opentelemetry.semconv.UrlAttributes.URL_FULL;
 import static io.opentelemetry.semconv.UrlAttributes.URL_PATH;
 import static io.servicetalk.concurrent.api.Single.succeeded;
 import static io.servicetalk.concurrent.internal.DeliberateException.DELIBERATE_EXCEPTION;
+import static io.servicetalk.http.api.HttpContextKeys.HTTP_ROUTE;
 import static io.servicetalk.http.netty.AsyncContextHttpFilterVerifier.verifyServerFilterAsyncContextVisibility;
 import static io.servicetalk.opentelemetry.http.OpenTelemetryHttpRequesterFilterTest.verifyTraceIdPresentInLogs;
 import static io.servicetalk.opentelemetry.http.TestUtils.SPAN_STATE_SERIALIZER;
@@ -484,6 +499,157 @@ class OpenTelemetryHttpServiceFilterTest {
     @FunctionalInterface
     private interface RunWithClient {
         void run(HttpClient client) throws Exception;
+    }
+
+    private enum RouteSource {
+        REQUEST_CONTEXT,
+        ASYNC_CONTEXT,
+        UPSTREAM_FILTER
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] source={0}")
+    @EnumSource(RouteSource.class)
+    void routePublishedByRouterNamesTheSpan(RouteSource source) throws Exception {
+        final String route = "/v1/things/{id}";
+        final HttpServerBuilder serverBuilder = httpServerBuilder(false);
+        if (source == RouteSource.UPSTREAM_FILTER) {
+            serverBuilder.appendServiceFilter(routePublishingFilter(route));
+        }
+        try (ServerContext context = serverBuilder
+                .appendServiceFilter(new OpenTelemetryHttpServiceFilter.Builder()
+                        .openTelemetry(otelTesting.getOpenTelemetry()).enableMetrics(true).build())
+                .listenStreamingAndAwait((ctx, request, responseFactory) -> {
+                    if (source == RouteSource.REQUEST_CONTEXT) {
+                        request.context().put(HTTP_ROUTE, route);
+                    } else if (source == RouteSource.ASYNC_CONTEXT) {
+                        AsyncContext.put(HTTP_ROUTE, route);
+                    }
+                    return succeeded(responseFactory.ok());
+                });
+             HttpClient client = clientBuilder(false, context).build()) {
+            client.request(client.get("/v1/things/42")).toFuture().get();
+            awaitSpans(otelTesting, 1);
+            SpanData span = otelTesting.getSpans().get(0);
+            assertThat(span.getName()).isEqualTo("GET /v1/things/{id}");
+            assertThat(span.getAttributes().get(HttpAttributes.HTTP_ROUTE)).isEqualTo(route);
+            assertThat(span.getAttributes().get(URL_PATH)).isEqualTo("/v1/things/42");
+            assertThat(otelTesting.getMetrics())
+                    .filteredOn(metric -> "http.server.request.duration".equals(metric.getName()))
+                    .flatExtracting(metric -> metric.getHistogramData().getPoints())
+                    .extracting(point -> point.getAttributes().get(HttpAttributes.HTTP_ROUTE))
+                    .containsExactly(route);
+        }
+    }
+
+    @Test
+    void routePublishedBeforeTheSpanStartsIsOnTheStartedSpan() throws Exception {
+        final String route = "/v1/things/{id}";
+        final Queue<String> started = new ConcurrentLinkedQueue<>();
+        final SpanProcessor recordStart = new SpanProcessor() {
+            @Override
+            public void onStart(final Context parentContext, final ReadWriteSpan span) {
+                started.add(span.getName() + '|' + span.getAttribute(HttpAttributes.HTTP_ROUTE));
+            }
+
+            @Override
+            public boolean isStartRequired() {
+                return true;
+            }
+
+            @Override
+            public void onEnd(final ReadableSpan span) {
+            }
+
+            @Override
+            public boolean isEndRequired() {
+                return false;
+            }
+        };
+        try (OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
+                .setTracerProvider(SdkTracerProvider.builder().addSpanProcessor(recordStart).build()).build();
+             ServerContext context = httpServerBuilder(false)
+                     .appendServiceFilter(routePublishingFilter(route))
+                     .appendServiceFilter(new OpenTelemetryHttpServiceFilter.Builder().openTelemetry(sdk).build())
+                     .listenStreamingAndAwait((ctx, request, responseFactory) -> succeeded(responseFactory.ok()));
+             HttpClient client = clientBuilder(false, context).build()) {
+            client.request(client.get("/v1/things/42")).toFuture().get();
+            assertThat(started).containsExactly("GET /v1/things/{id}|" + route);
+        }
+    }
+
+    @Test
+    void unknownMethodIsNamedHttpWithTheRoute() throws Exception {
+        try (ServerContext context = httpServerBuilder(false)
+                .appendServiceFilter(new OpenTelemetryHttpServiceFilter.Builder()
+                        .openTelemetry(otelTesting.getOpenTelemetry()).build())
+                .listenStreamingAndAwait((ctx, request, responseFactory) -> {
+                    request.context().put(HTTP_ROUTE, "/v1/things/{id}");
+                    return succeeded(responseFactory.ok());
+                });
+             HttpClient client = clientBuilder(false, context).build()) {
+            final HttpRequestMethod purge = HttpRequestMethod.of("PURGE", HttpRequestMethod.Properties.NONE);
+            client.request(client.newRequest(purge, "/v1/things/42")).toFuture().get();
+            awaitSpans(otelTesting, 1);
+            SpanData span = otelTesting.getSpans().get(0);
+            assertThat(span.getName()).isEqualTo("HTTP /v1/things/{id}");
+            assertThat(span.getAttributes().get(HTTP_REQUEST_METHOD)).isEqualTo("_OTHER");
+        }
+    }
+
+    @Test
+    void spanIsNamedByMethodWhenNoRouterPublishesARoute() throws Exception {
+        try (ServerContext context = buildServer(false);
+             HttpClient client = clientBuilder(false, context).build()) {
+            client.request(client.get("/v1/things/42")).toFuture().get();
+            awaitSpans(otelTesting, 1);
+            SpanData span = otelTesting.getSpans().get(0);
+            assertThat(span.getName()).isEqualTo("GET");
+            assertThat(span.getAttributes().get(HttpAttributes.HTTP_ROUTE)).isNull();
+        }
+    }
+
+    @Test
+    void routePublishedByRouterLeavesAnEnclosingSpanUntouched() throws Exception {
+        final Instrumenter<String, String> enclosingInstrumenter = Instrumenter.<String, String>builder(
+                otelTesting.getOpenTelemetry(), "test", request -> "GET")
+                .buildInstrumenter(SpanKindExtractor.alwaysServer());
+        try (ServerContext context = httpServerBuilder(false)
+                .appendServiceFilter(service -> new StreamingHttpServiceFilter(service) {
+                    @Override
+                    public Single<StreamingHttpResponse> handle(final HttpServiceContext ctx,
+                                                                final StreamingHttpRequest request,
+                                                                final StreamingHttpResponseFactory responseFactory) {
+                        final Context enclosing = enclosingInstrumenter.start(Context.current(), "request");
+                        try (Scope ignored = enclosing.makeCurrent()) {
+                            return delegate().handle(ctx, request, responseFactory).afterFinally(
+                                    () -> enclosingInstrumenter.end(enclosing, "request", "response", null));
+                        }
+                    }
+                })
+                .appendServiceFilter(new OpenTelemetryHttpServiceFilter.Builder()
+                        .openTelemetry(otelTesting.getOpenTelemetry()).build())
+                .listenStreamingAndAwait((ctx, request, responseFactory) -> {
+                    request.context().put(HTTP_ROUTE, "/v1/things/{id}");
+                    return succeeded(responseFactory.ok());
+                });
+             HttpClient client = clientBuilder(false, context).build()) {
+            client.request(client.get("/v1/things/42")).toFuture().get();
+            awaitSpans(otelTesting, 2);
+            assertThat(otelTesting.getSpans()).extracting(SpanData::getName)
+                    .containsExactlyInAnyOrder("GET", "GET /v1/things/{id}");
+        }
+    }
+
+    private static StreamingHttpServiceFilterFactory routePublishingFilter(final String route) {
+        return service -> new StreamingHttpServiceFilter(service) {
+            @Override
+            public Single<StreamingHttpResponse> handle(final HttpServiceContext ctx,
+                                                        final StreamingHttpRequest request,
+                                                        final StreamingHttpResponseFactory responseFactory) {
+                request.context().put(HTTP_ROUTE, route);
+                return delegate().handle(ctx, request, responseFactory);
+            }
+        };
     }
 
     private static ServerContext buildServer(
