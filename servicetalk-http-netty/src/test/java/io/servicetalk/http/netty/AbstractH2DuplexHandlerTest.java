@@ -58,6 +58,7 @@ import static io.netty.handler.codec.http.HttpHeaderNames.CONTENT_LENGTH;
 import static io.netty.handler.codec.http.HttpMethod.PUT;
 import static io.netty.handler.codec.http.HttpResponseStatus.NO_CONTENT;
 import static io.netty.handler.codec.http.HttpResponseStatus.OK;
+import static io.netty.handler.codec.http.HttpResponseStatus.SWITCHING_PROTOCOLS;
 import static io.servicetalk.buffer.api.EmptyBuffer.EMPTY_BUFFER;
 import static io.servicetalk.buffer.api.Matchers.contentEqualTo;
 import static io.servicetalk.buffer.netty.BufferAllocators.DEFAULT_ALLOCATOR;
@@ -457,6 +458,23 @@ class AbstractH2DuplexHandlerTest {
         assertThat(e.getMessage(), startsWith("':path'"));
         assertThat(e.errorCode(), is(Http2ErrorCode.PROTOCOL_ERROR));
         assertThat("Illegal :path was surfaced", channel.inboundMessages(), is(empty()));
+        assertThat("No RST_STREAM was sent", channel.outboundMessages(), contains(instanceOf(Http2ResetFrame.class)));
+        assertThat(((Http2ResetFrame) channel.outboundMessages().peek()).errorCode(),
+                is(Http2Error.PROTOCOL_ERROR.code()));
+    }
+
+    @Test
+    void clientRejectsSwitchingProtocols() {
+        setUp(Variant.CLIENT_HANDLER);
+        Variant.CLIENT_HANDLER.writeOutbound(channel);
+        channel.releaseOutbound();
+        Http2Headers headers = newTestHeaders().status(SWITCHING_PROTOCOLS.codeAsText());
+
+        Http2Exception e = assertThrows(Http2Exception.class,
+                () -> channel.writeInbound(headersFrame(headers, false)));
+        assertThat(e.getMessage(), startsWith("Received 101 (Switching Protocols)"));
+        assertThat(e.errorCode(), is(Http2ErrorCode.PROTOCOL_ERROR));
+        assertThat(channel.inboundMessages(), is(empty()));
         assertThat("No RST_STREAM was sent", channel.outboundMessages(), contains(instanceOf(Http2ResetFrame.class)));
         assertThat(((Http2ResetFrame) channel.outboundMessages().peek()).errorCode(),
                 is(Http2Error.PROTOCOL_ERROR.code()));

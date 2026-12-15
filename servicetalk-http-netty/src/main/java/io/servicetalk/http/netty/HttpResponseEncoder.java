@@ -44,14 +44,12 @@ import java.util.Queue;
 import static io.netty.handler.codec.http.HttpConstants.SP;
 import static io.servicetalk.http.api.HttpHeaderNames.CONNECTION;
 import static io.servicetalk.http.api.HttpHeaderNames.CONTENT_LENGTH;
-import static io.servicetalk.http.api.HttpHeaderNames.SEC_WEBSOCKET_VERSION;
 import static io.servicetalk.http.api.HttpHeaderNames.TRANSFER_ENCODING;
 import static io.servicetalk.http.api.HttpHeaderValues.CLOSE;
 import static io.servicetalk.http.api.HttpRequestMethod.CONNECT;
 import static io.servicetalk.http.api.HttpRequestMethod.HEAD;
 import static io.servicetalk.http.api.HttpResponseStatus.NOT_MODIFIED;
 import static io.servicetalk.http.api.HttpResponseStatus.NO_CONTENT;
-import static io.servicetalk.http.api.HttpResponseStatus.SWITCHING_PROTOCOLS;
 import static io.servicetalk.http.api.HttpResponseStatus.StatusClass.INFORMATIONAL_1XX;
 import static io.servicetalk.http.api.HttpResponseStatus.StatusClass.SUCCESSFUL_2XX;
 import static java.util.Objects.requireNonNull;
@@ -155,14 +153,8 @@ final class HttpResponseEncoder extends HttpObjectEncoder<HttpResponseMetaData> 
         // Correctly handle special cases as stated in:
         // https://tools.ietf.org/html/rfc7230#section-3.3.3
         final HttpResponseStatus status = msg.status();
-
-        if (status.statusClass() == INFORMATIONAL_1XX) {
-            // We need special handling for WebSockets version 00 as it will include a body.
-            // Fortunally this version should not really be used in the wild very often.
-            // See https://tools.ietf.org/html/draft-ietf-hybi-thewebsocketprotocol-00#section-1.2
-            return status.code() != SWITCHING_PROTOCOLS.code() || msg.headers().contains(SEC_WEBSOCKET_VERSION);
-        }
-        return status.code() == NO_CONTENT.code() || status.code() == NOT_MODIFIED.code();
+        return status.statusClass() == INFORMATIONAL_1XX ||
+                status.code() == NO_CONTENT.code() || status.code() == NOT_MODIFIED.code();
     }
 
     @Override

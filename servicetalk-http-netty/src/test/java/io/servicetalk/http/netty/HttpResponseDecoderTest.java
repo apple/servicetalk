@@ -534,6 +534,14 @@ class HttpResponseDecoderTest extends HttpObjectDecoderTest {
     }
 
     @Test
+    void switchingProtocolsFails() {
+        assertDecoderException("HTTP/1.1 101 Switching Protocols" + "\r\n" +
+                "Upgrade: websocket" + "\r\n" +
+                "Connection: Upgrade" + "\r\n\r\n",
+                "Received 101 (Switching Protocols)");
+    }
+
+    @Test
     void successfulResponseToConnectRequest() {
         EmbeddedChannel channel = newConnectChannel();
         writeMsg(startLineForContent() + "\r\n" +

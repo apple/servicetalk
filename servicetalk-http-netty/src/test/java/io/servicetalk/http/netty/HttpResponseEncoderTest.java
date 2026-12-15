@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018, 2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -43,6 +43,7 @@ import static io.servicetalk.http.api.HttpHeaderValues.KEEP_ALIVE;
 import static io.servicetalk.http.api.HttpProtocolVersion.HTTP_1_1;
 import static io.servicetalk.http.api.HttpResponseMetaDataFactory.newResponseMetaData;
 import static io.servicetalk.http.api.HttpResponseStatus.OK;
+import static io.servicetalk.http.api.HttpResponseStatus.SWITCHING_PROTOCOLS;
 import static io.servicetalk.http.netty.HttpResponseEncoder.NOOP_ON_RESPONSE;
 import static io.servicetalk.transport.netty.internal.CloseHandler.UNSUPPORTED_PROTOCOL_CLOSE_HANDLER;
 import static java.lang.Integer.toHexString;
@@ -214,6 +215,20 @@ class HttpResponseEncoderTest extends HttpEncoderTest<HttpResponseMetaData> {
         channel.writeOutbound(buffer.duplicate());
         channel.writeOutbound(EmptyHttpHeaders.INSTANCE);
         verifyHttpResponse(channel, buffer, TransferEncoding.Variable, false);
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    void switchingProtocolsHasNoContent() {
+        EmbeddedChannel channel = newEmbeddedChannel();
+        HttpResponseMetaData response = newResponseMetaData(HTTP_1_1, SWITCHING_PROTOCOLS, INSTANCE.newHeaders());
+        response.headers().add(CONTENT_LENGTH, "3");
+        channel.writeOutbound(response);
+        ByteBuf metaData = channel.readOutbound();
+        String encodedMetaData = metaData.toString(US_ASCII);
+        metaData.release();
+        assertEquals("HTTP/1.1 101 Switching Protocols\r\n\r\n", encodedMetaData);
+        assertThrows(IOException.class, () -> channel.writeOutbound(DEFAULT_ALLOCATOR.fromAscii("raw")));
         assertFalse(channel.finishAndReleaseAll());
     }
 

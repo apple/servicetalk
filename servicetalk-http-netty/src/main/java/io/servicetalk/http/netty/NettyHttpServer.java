@@ -27,6 +27,7 @@ import io.servicetalk.concurrent.api.Processors;
 import io.servicetalk.concurrent.api.Publisher;
 import io.servicetalk.concurrent.api.Single;
 import io.servicetalk.concurrent.api.internal.SubscribableCompletable;
+import io.servicetalk.concurrent.internal.CancelImmediatelySubscriber;
 import io.servicetalk.concurrent.internal.DuplicateSubscribeException;
 import io.servicetalk.concurrent.internal.RejectedSubscribeError;
 import io.servicetalk.concurrent.internal.TerminalNotification;
@@ -106,6 +107,7 @@ import static io.servicetalk.http.api.Http2ErrorCode.SETTINGS_TIMEOUT;
 import static io.servicetalk.http.api.Http2ErrorCode.STREAM_CLOSED;
 import static io.servicetalk.http.api.HttpProtocolVersion.HTTP_1_1;
 import static io.servicetalk.http.api.HttpProtocolVersion.HTTP_2_0;
+import static io.servicetalk.http.api.HttpResponseStatus.SWITCHING_PROTOCOLS;
 import static io.servicetalk.http.api.StreamingHttpRequests.newTransportRequest;
 import static io.servicetalk.http.netty.AbstractStreamingHttpConnection.isSafeToAggregateOrEmpty;
 import static io.servicetalk.http.netty.HeaderUtils.REQ_EXPECT_CONTINUE;
@@ -397,6 +399,11 @@ final class NettyHttpServer {
                                 // final response is sent. Otherwise, there is a risk of sending 100 (Continue) after
                                 // the final response, which may trigger continuation for the next request in pipeline.
                                 responseSent.set(true);
+                            }
+                            if (response.status().code() == SWITCHING_PROTOCOLS.code()) {
+                                toSource(response.messageBody()).subscribe(CancelImmediatelySubscriber.INSTANCE);
+                                return Publisher.failed(new IllegalArgumentException(
+                                        "Cannot send 101 (Switching Protocols), protocol upgrades are not supported"));
                             }
                             Cancellable resetFlushStrategy = null;
                             final FlushStrategy flushStrategy = determineFlushStrategyForApi(response);

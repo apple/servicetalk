@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -100,7 +100,10 @@ public interface HttpResponseFactory {
     /**
      * Create a new {@link HttpResponseStatus#SWITCHING_PROTOCOLS} response.
      * @return a new {@link HttpResponseStatus#SWITCHING_PROTOCOLS} response.
+     * @deprecated ServiceTalk does not support protocol upgrades, and its server fails to send this response. It will
+     * be removed in a future release.
      */
+    @Deprecated
     default HttpResponse switchingProtocols() {
         return newResponse(SWITCHING_PROTOCOLS);
     }
