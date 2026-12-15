@@ -22,15 +22,30 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.List;
 import java.util.Map;
 
+import static io.servicetalk.http.api.UriUtils.decodeComponent;
 import static io.servicetalk.http.api.UriUtils.decodeQueryParams;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Collections.singletonList;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class UriUtilsTest {
+
+    @Test
+    void decodeComponentDecodesMixedEscapesOnlyOnce() {
+        assertThat(decodeComponent("a%252F%F0%9F%8D%B5+b", UTF_8), is("a%2F\uD83C\uDF75+b"));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] component={0}")
+    @ValueSource(strings = {"a%20b%2", "a%20b%GG"})
+    void decodeComponentReportsOriginalIndexAfterValidEscape(String component) {
+        IllegalArgumentException cause = assertThrows(IllegalArgumentException.class,
+                () -> decodeComponent(component, UTF_8));
+        assertThat(cause.getMessage(), endsWith("index 5"));
+    }
 
     @ParameterizedTest(name = "{displayName} [{index}] query={0}")
     @ValueSource(strings = {"a=1&b=2", "a=1&b=2&", "a=1;b=2", "?a=1&b=2#f", "a=1&&b=2"})
