@@ -1,5 +1,5 @@
 /*
- * Copyright © 2020 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2020-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -149,7 +149,7 @@ final class UriUtils {
             }
         }
         if (nameStart < i) {
-            if (paramCountDown <= 1) {
+            if (paramCountDown == 0) {
                 throw new IllegalStateException("maxParams[" + maxParams + "] exceeded");
             }
             addQueryParam(rawQuery, nameStart, valueStart, i, charset, params, decoder);
@@ -195,19 +195,19 @@ final class UriUtils {
         for (int i = 0; i < bytes.length; ++i) {
             byte b = bytes[i];
             if (b == '%') {
-                ByteArrayOutputStream baos = new ByteArrayOutputStream(bytes.length);
-                baos.write(bytes, 0, i);
-                baos.write(decodeHexDigits(bytes, i));
+                // Each escape consumes three bytes and produces one, so writes never overtake reads.
+                int writeIndex = i;
+                bytes[writeIndex++] = decodeHexDigits(bytes, i);
                 for (int j = i + 3; j < bytes.length; ++j) {
                     b = bytes[j];
                     if (b == '%') {
-                        baos.write(decodeHexDigits(bytes, j));
+                        bytes[writeIndex++] = decodeHexDigits(bytes, j);
                         j += 2;
                     } else {
-                        baos.write(b);
+                        bytes[writeIndex++] = b;
                     }
                 }
-                return new String(baos.toByteArray(), charset);
+                return new String(bytes, 0, writeIndex, charset);
             }
         }
 

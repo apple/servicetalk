@@ -1,5 +1,5 @@
 /*
- * Copyright © 2020-2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2020-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -58,6 +58,7 @@ import static io.servicetalk.http.api.HttpHeaderValues.KEEP_ALIVE;
 import static io.servicetalk.http.netty.H1ProtocolConfigBuilder.DEFAULT_MAX_HEADER_FIELD_LENGTH;
 import static io.servicetalk.http.netty.H1ProtocolConfigBuilder.DEFAULT_MAX_START_LINE_LENGTH;
 import static java.lang.Integer.toHexString;
+import static java.lang.Math.min;
 import static java.util.Arrays.asList;
 import static java.util.Collections.singletonList;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -68,6 +69,7 @@ import static org.hamcrest.Matchers.emptyString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
@@ -129,6 +131,24 @@ abstract class HttpObjectDecoderTest {
     /** Channel wired with the supplied {@link CloseHandler} for verifying close-pipeline interactions. */
     abstract EmbeddedChannel channelWithCloseHandler(CloseHandler closeHandler);
 
+    /**
+     * Creates a new channel that allows a header field line without a colon.
+     *
+     * @param crlf {@code true} to expect {@code CRLF} line terminators, {@code false} to also allow a bare {@code LF}
+     * @return a new EmbeddedChannel
+     * @see H1SpecExceptions#allowHeaderWithoutColon()
+     */
+    abstract EmbeddedChannel channelAllowHeaderWithoutColon(boolean crlf);
+
+    /**
+     * Prepares the {@code channel} to decode one more message, e.g. a response decoder needs another request.
+     *
+     * @param channel the channel that will decode one more message
+     */
+    void beforeNextMessage(EmbeddedChannel channel) {
+        // noop
+    }
+
     final HttpMetaData assertStartLineForContent() {
         return assertStartLineForContent(channel());
     }
@@ -180,7 +200,7 @@ abstract class HttpObjectDecoderTest {
     final void assertDecoderException(String msg, String expectedExceptionMsg, EmbeddedChannel channel) {
         DecoderException e = assertThrows(DecoderException.class, () -> writeMsg(msg, channel));
         assertThat(e.getMessage(), startsWith(expectedExceptionMsg));
-        assertThat(channel().inboundMessages(), is(empty()));
+        assertThat(channel.inboundMessages(), is(empty()));
     }
 
     final void assertDecoderExceptionWithCause(String msg, String expectedExceptionMsg) {
@@ -198,7 +218,7 @@ abstract class HttpObjectDecoderTest {
         assertThat(e.getMessage(), startsWith(expectedExceptionMsg));
         assertThat(e.getCause(), is(instanceOf(causeType)));
         assertThat(e.getCause().getMessage(), not(is(emptyString())));
-        assertThat(channel().inboundMessages(), is(empty()));
+        assertThat(channel.inboundMessages(), is(empty()));
     }
 
     final HttpMetaData validateWithContent(int expectedContentLength, boolean containsTrailers) {
@@ -320,6 +340,23 @@ abstract class HttpObjectDecoderTest {
         assertThat(channel().inboundMessages(), is(empty()));
     }
 
+    @ParameterizedTest(name = "{displayName} [{index}] exceed={0}")
+    @ValueSource(booleans = {false, true})
+    void startLineLimitInPieces(boolean exceed) {
+        final int n = DEFAULT_MAX_START_LINE_LENGTH - startLine("").length() - 2 + (exceed ? 1 : 0);
+        final String msg = startLine(repeatChar('x', n)) + "\r\n" + "\r\n";
+        if (exceed) {
+            TooLongFrameException e = assertThrows(TooLongFrameException.class, () -> writeInPieces(msg, 1000));
+            assertThat(e.getMessage(),
+                    is(equalTo("Could not find CRLF (0x0d0a) within 8192 bytes, while parsing line #0")));
+            assertThat(channel().inboundMessages(), is(empty()));
+        } else {
+            writeInPieces(msg, 1000);
+            assertThat(channel().readInbound(), is(instanceOf(HttpMetaData.class)));
+            assertEmptyTrailers(channel());
+        }
+    }
+
     @ParameterizedTest(name = "{displayName} [{index}] crlf={0}")
     @ValueSource(booleans = {true, false})
     void validStartLine(boolean crlf) {
@@ -381,6 +418,19 @@ abstract class HttpObjectDecoderTest {
         assertFalse(channel.finishAndReleaseAll());
     }
 
+    @Test
+    void validStartLineAfterBareLFBetweenMessages() {
+        EmbeddedChannel channel = channel();
+        writeMsg(startLine() + "\r\n" + "\r\n", channel);
+        assertStartLine(channel);
+        assertEmptyTrailers(channel);
+        beforeNextMessage(channel);
+        writeMsg("\n" + startLine() + "\r\n" + "\r\n", channel);
+        assertStartLine(channel);
+        assertEmptyTrailers(channel);
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
     @ParameterizedTest(name = "{displayName} [{index}] crlf={0}")
     @ValueSource(booleans = {true, false})
     void tooManyPrefaceCharacters(boolean crlf) {
@@ -426,6 +476,121 @@ abstract class HttpObjectDecoderTest {
         String br = br(crlf);
         assertDecoderException(startLine() + br +
                 "Host" + br + br, "Unable to find end of a header name", channel);
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] crlf={0}")
+    @ValueSource(booleans = {true, false})
+    void headerWithoutColonAllowed(boolean crlf) {
+        EmbeddedChannel channel = channelAllowHeaderWithoutColon(crlf);
+        String br = br(crlf);
+        writeMsg(startLine() + br +
+                "Host" + br +
+                "Connection: keep-alive" + br + br, channel);
+        HttpMetaData metaData = assertStartLine(channel);
+        assertSingleHeaderValue(metaData.headers(), HOST, "");
+        assertSingleHeaderValue(metaData.headers(), CONNECTION, KEEP_ALIVE);
+        assertEmptyTrailers(channel);
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] crlf={0}")
+    @ValueSource(booleans = {true, false})
+    void headerWithoutColonAllowedAmongValuesOfSameName(boolean crlf) {
+        EmbeddedChannel channel = channelAllowHeaderWithoutColon(crlf);
+        String br = br(crlf);
+        writeMsg(startLine() + br +
+                "Accept-Encoding: gzip" + br +
+                "Accept-Encoding" + br +
+                "Accept-Encoding: deflate" + br + br, channel);
+        HttpMetaData metaData = assertStartLine(channel);
+        List<String> values = new ArrayList<>();
+        metaData.headers().valuesIterator(ACCEPT_ENCODING).forEachRemaining(value -> values.add(value.toString()));
+        assertThat(values, containsInAnyOrder("gzip", "", "deflate"));
+        assertEmptyTrailers(channel);
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] crlf={1}")
+    @MethodSource("headerWithoutColonInvalidNameArgs")
+    void headerWithoutColonAllowedStillValidatesName(String lines, boolean crlf) throws Exception {
+        EmbeddedChannel channel = channelAllowHeaderWithoutColon(crlf);
+        String br = br(crlf);
+        try {
+            DecoderException e = assertThrows(DecoderException.class, () -> writeMsg(startLine() + br +
+                    lines.replace("\n", br) + br + br, channel));
+            // The line may contain a value, so neither the message nor a cause may include it.
+            assertThat(e.getMessage(), matchesPattern("Invalid header line without a colon in line \\d+"));
+            assertThat(e.getCause(), is(nullValue()));
+        } finally {
+            channel.close().get();
+            channel.releaseInbound();
+            channel.releaseOutbound();
+        }
+    }
+
+    private static Collection<Arguments> headerWithoutColonInvalidNameArgs() {
+        final List<Arguments> arguments = new ArrayList<>();
+        for (boolean crlf : new boolean[] {true, false}) {
+            arguments.add(Arguments.of("content length", crlf)); // embedded whitespace
+            arguments.add(Arguments.of("Transfer-Encoding chunked", crlf)); // embedded whitespace
+            arguments.add(Arguments.of("Host ", crlf)); // trailing whitespace
+            arguments.add(Arguments.of("Foo\0Bar", crlf)); // control character
+            arguments.add(Arguments.of(" Host\nHost: servicetalk.io", crlf)); // whitespace after the start-line
+            arguments.add(Arguments.of("Host: servicetalk.io\n folded", crlf)); // obs-fold
+            arguments.add(Arguments.of("Host: servicetalk.io\n\tfolded", crlf)); // obs-fold
+        }
+        return arguments;
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] crlf={0}")
+    @ValueSource(booleans = {true, false})
+    void headerWithoutColonAllowedRejectsBareTransferEncoding(boolean crlf) throws Exception {
+        EmbeddedChannel channel = channelAllowHeaderWithoutColon(crlf);
+        String br = br(crlf);
+        try {
+            assertDecoderException(startLineForContent() + br +
+                    "Host: servicetalk.io" + br +
+                    "Content-Length: 3" + br +
+                    "Transfer-Encoding" + br + br + "abc", "chunked must be the final", channel);
+        } finally {
+            channel.close().get();
+            channel.releaseInbound();
+            channel.releaseOutbound();
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] crlf={0}")
+    @ValueSource(booleans = {true, false})
+    void headerWithoutColonAllowedRejectsBareContentLength(boolean crlf) throws Exception {
+        EmbeddedChannel channel = channelAllowHeaderWithoutColon(crlf);
+        String br = br(crlf);
+        try {
+            DecoderException e = assertThrows(DecoderException.class, () -> writeMsg(startLineForContent() + br +
+                    "Host: servicetalk.io" + br +
+                    "Content-Length" + br + br, channel));
+            assertThat(e.getMessage(), not(startsWith("Unable to find end of a header name")));
+        } finally {
+            channel.close().get();
+            channel.releaseInbound();
+            channel.releaseOutbound();
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] crlf={0}")
+    @ValueSource(booleans = {true, false})
+    void trailerWithoutColonAllowed(boolean crlf) {
+        EmbeddedChannel channel = channelAllowHeaderWithoutColon(crlf);
+        String br = br(crlf);
+        writeMsg(startLineForContent() + br +
+                "Host: servicetalk.io" + br +
+                "Transfer-Encoding: chunked" + br + br +
+                "0\r\n" +
+                "TrailerStatus" + br + br, channel);
+        HttpMetaData metaData = assertStartLineForContent(channel);
+        assertSingleHeaderValue(metaData.headers(), TRANSFER_ENCODING, CHUNKED);
+        HttpHeaders trailers = channel.readInbound();
+        assertSingleHeaderValue(trailers, "TrailerStatus", "");
+        assertFalse(channel.finishAndReleaseAll());
     }
 
     @ParameterizedTest(name = "{displayName} [{index}] crlf={0}")
@@ -796,6 +961,43 @@ abstract class HttpObjectDecoderTest {
         assertThat(channel.inboundMessages(), is(not(empty())));
     }
 
+    @ParameterizedTest(name = "{displayName} [{index}] chunkSize={0} crlf={1}")
+    @MethodSource("chunkSizeNotStartingWithHexDigArgs")
+    void chunkSizeNotStartingWithHexDig(String chunkSize, boolean crlf) {
+        EmbeddedChannel channel = channel(crlf);
+        String br = br(crlf);
+        writeMsg(startLineForContent() + br +
+                "Host: servicetalk.io" + br +
+                "Connection: keep-alive" + br +
+                "Transfer-Encoding: chunked" + br + br, channel);
+        DecoderException e = assertThrows(DecoderException.class, () -> writeMsg(chunkSize + "\r\n", channel));
+        assertThat(e.getMessage(), startsWith("Cannot parse chunk-size"));
+        assertThat(e.getCause(), is(instanceOf(NumberFormatException.class)));
+        assertThat(channel.inboundMessages(), is(not(empty())));
+    }
+
+    private static Collection<Arguments> chunkSizeNotStartingWithHexDigArgs() {
+        List<Arguments> arguments = new ArrayList<>();
+        for (boolean crlf : new boolean[] {true, false}) {
+            arguments.add(Arguments.of("+1", crlf));
+            // A parser that reads "+0" as 0 sees the last chunk and ends the message here.
+            arguments.add(Arguments.of("+0", crlf));
+            arguments.add(Arguments.of("-1", crlf));
+            arguments.add(Arguments.of(" 5", crlf));
+            arguments.add(Arguments.of("\t5", crlf));
+            arguments.add(Arguments.of("\u000b5", crlf));
+        }
+        return arguments;
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] hex={0}")
+    @ValueSource(strings = {"+1", "+0", "+7FFFFFFF", "+1;ext", " 5", "\t5", "\u000b5", "\u00005"})
+    void getChunkSizeRejectsNonHexDigFirstChar(String hex) {
+        DecoderException e = assertThrows(DecoderException.class, () -> HttpObjectDecoder.getChunkSize(hex));
+        assertThat(e.getMessage(), startsWith("Cannot parse chunk-size"));
+        assertThat(e.getCause(), is(instanceOf(NumberFormatException.class)));
+    }
+
     @ParameterizedTest(name = "{displayName} [{index}] hex={0}")
     @ValueSource(strings = {
             // 16 hex F's: parseUnsignedLong -> -1L (0xFFFFFFFFFFFFFFFF). Exercises value < 0.
@@ -886,6 +1088,86 @@ abstract class HttpObjectDecoderTest {
         assertStandardHeaders(metaData.headers());
         assertEmptyTrailers(channel);
         assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] beforeEmptyLine={0}")
+    @ValueSource(booleans = {true, false})
+    void bareLFAfterHeaderLine(boolean beforeEmptyLine) {
+        assertDecoderException(startLine() + "\r\n" +
+                "Host: servicetalk.io" + "\r\n" +
+                "\n" +
+                (beforeEmptyLine ? "" : "Smuggled: value" + "\r\n") +
+                "\r\n", "Found LF (0x0a) but no CR (0x0d) before");
+    }
+
+    @Test
+    void multipleBareLFsAfterHeaderLine() {
+        assertDecoderException(startLine() + "\r\n" +
+                "Host: servicetalk.io" + "\r\n" +
+                "\n\n\n" +
+                "Smuggled: value" + "\r\n" +
+                "\r\n", "Found LF (0x0a) but no CR (0x0d) before");
+    }
+
+    @Test
+    void bareLFAfterHeaderLineInSeparateFrame() {
+        assertFalse(channel().writeInbound(fromAscii(startLine() + "\r\n" +
+                "Host: servicetalk.io" + "\r\n")));
+        assertDecoderException("\n" +
+                "Smuggled: value" + "\r\n" +
+                "\r\n", "Found LF (0x0a) but no CR (0x0d) before");
+    }
+
+    @Test
+    void bareLFAfterHeaderLineSpecExceptionEndsHeaders() {
+        writeMsg(startLine() + "\r\n" +
+                "Host: servicetalk.io" + "\r\n" +
+                "\n", channelSpecException());
+        HttpMetaData metaData = assertStartLine(channelSpecException());
+        assertSingleHeaderValue(metaData.headers(), "Host", "servicetalk.io");
+        assertThat(metaData.headers().size(), is(1));
+        assertEmptyTrailers(channelSpecException());
+        assertFalse(channelSpecException().finishAndReleaseAll());
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] {0} crlf={2}")
+    @MethodSource("bareLFInChunkedEncodingArgs")
+    void bareLFInChunkedEncoding(String description, String chunks, boolean crlf) {
+        EmbeddedChannel channel = channel(crlf);
+        String br = br(crlf);
+        DecoderException e = assertThrows(DecoderException.class, () -> writeMsg(startLineForContent() + br +
+                "Host: servicetalk.io" + br +
+                "Transfer-Encoding: chunked" + br + br +
+                chunks, channel));
+        assertThat(e.getMessage(), startsWith("Found LF (0x0a) but no CR (0x0d) before"));
+    }
+
+    private static Collection<Arguments> bareLFInChunkedEncodingArgs() {
+        final List<Arguments> arguments = new ArrayList<>();
+        for (String[] chunks : new String[][] {
+                {"bare LF as chunk-data delimiter", "5\r\nhello\n\r\n0\r\n\r\n"},
+                {"chunk-data ends with CR followed by bare LF", "5\r\nhell\r\n0\r\n\r\n"},
+                {"bare LF before chunk-size line", "5\r\nhello\r\n\n0\r\n\r\n"},
+        }) {
+            for (boolean crlf : new boolean[] {true, false}) {
+                arguments.add(Arguments.of(chunks[0], chunks[1], crlf));
+            }
+        }
+        return arguments;
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] afterTrailerLine={0}")
+    @ValueSource(booleans = {true, false})
+    void bareLFInTrailers(boolean afterTrailerLine) {
+        DecoderException e = assertThrows(DecoderException.class, () -> writeMsg(startLineForContent() + "\r\n" +
+                "Host: servicetalk.io" + "\r\n" +
+                "Transfer-Encoding: chunked" + "\r\n" + "\r\n" +
+                "0\r\n" +
+                (afterTrailerLine ? "TrailerStatus: good" + "\r\n" : "") +
+                "\n" +
+                "Smuggled: value" + "\r\n" +
+                "\r\n"));
+        assertThat(e.getMessage(), startsWith("Found LF (0x0a) but no CR (0x0d) before"));
     }
 
     /**
@@ -1073,6 +1355,7 @@ abstract class HttpObjectDecoderTest {
         writeContent(contentLength, channel);
         // Note that trailers are not allowed when content-length is specified
         // https://tools.ietf.org/html/rfc7230#section-3.3
+        beforeNextMessage(channel);
         DecoderException e = assertThrows(DecoderException.class,
                 () -> writeMsg("TrailerStatus: good" + br + br, channel));
         assertThat(e.getMessage(), startsWith(isDecodingRequest() ? "Invalid start-line" : "Invalid HTTP version"));
@@ -1084,6 +1367,8 @@ abstract class HttpObjectDecoderTest {
     void smuggleZeroContentLength(boolean smuggleBeforeContentLength, boolean crlf) {
         EmbeddedChannel channel = channel(crlf);
         String br = br(crlf);
+        // The smuggled message is parsed as the next one.
+        beforeNextMessage(channel);
         DecoderException e = assertThrows(DecoderException.class, () -> writeMsg(startLine() + br +
                 "Host: servicetalk.io" + br +
                 // Smuggled requests injected into a header will terminate the current request due to valid \r\n\r\n
@@ -1188,6 +1473,7 @@ abstract class HttpObjectDecoderTest {
             arguments.add(Arguments.of("1 2", crlf)); // malformed content length with SP
             arguments.add(Arguments.of("1a2", crlf)); // malformed content length with letter
             arguments.add(Arguments.of("1-2", crlf)); // malformed content length with symbol
+            arguments.add(Arguments.of("", crlf)); // malformed content length with empty value
         }
         return arguments;
     }
@@ -1207,6 +1493,74 @@ abstract class HttpObjectDecoderTest {
         TooLongFrameException e = assertThrows(TooLongFrameException.class, () -> writeMsg(msg));
         assertThat(e.getMessage(), is(equalTo("Could not find CRLF (0x0d0a) within 16384 bytes, while parsing line #" +
                 (inHeader ? "2" : "5"))));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] inHeader={0} exceed={1}")
+    @MethodSource("biBooleanPermutationSource")
+    void singleHeaderLineLimitInPieces(boolean inHeader, boolean exceed) {
+        final String name = inHeader ? "X-Header" : "X-Trailer";
+        final int n = DEFAULT_MAX_HEADER_FIELD_LENGTH - name.length() - 4 + (exceed ? 1 : 0); // ": " and CRLF
+        final String line = name + ": " + repeatChar('x', n) + "\r\n";
+        final String msg = startLineForContent() + "\r\n" +
+                "Host: servicetalk.io\r\n" +
+                (inHeader ? line : "") +
+                "Transfer-Encoding: chunked\r\n" +
+                "\r\n" +
+                "0\r\n" +
+                (inHeader ? "" : line) +
+                "\r\n";
+        if (exceed) {
+            TooLongFrameException e = assertThrows(TooLongFrameException.class, () -> writeInPieces(msg, 1000));
+            assertThat(e.getMessage(), is(equalTo("Could not find CRLF (0x0d0a) within 16384 bytes, " +
+                    "while parsing line #" + (inHeader ? "2" : "5"))));
+        } else {
+            writeInPieces(msg, 1000);
+            final HttpMetaData metaData = assertStartLineForContent();
+            final HttpHeaders headers = inHeader ? metaData.headers() : channel().readInbound();
+            final CharSequence value = headers.get(name);
+            assertThat(value, is(notNullValue()));
+            assertThat(value.length(), is(n));
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] exceed={0}")
+    @ValueSource(booleans = {false, true})
+    void chunkSizeLineLimitInPieces(boolean exceed) {
+        writeMsg(startLineForContent() + "\r\n" +
+                "Host: servicetalk.io\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "\r\n");
+        // 16 bytes is the limit, including CRLF
+        final String chunkSize = repeatChar('0', exceed ? 14 : 13) + "a";
+        final String msg = chunkSize + "\r\n" + repeatChar('x', 10) + "\r\n" + "0\r\n\r\n";
+        if (exceed) {
+            TooLongFrameException e = assertThrows(TooLongFrameException.class, () -> writeInPieces(msg, 1));
+            assertThat(e.getMessage(),
+                    is(equalTo("Could not find CRLF (0x0d0a) within 16 bytes, while parsing line #4")));
+        } else {
+            writeInPieces(msg, 1);
+            assertStartLineForContent();
+            assertPayloadSize(10);
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] exceed={0}")
+    @ValueSource(booleans = {false, true})
+    void chunkDelimiterLimitInPieces(boolean exceed) {
+        writeMsg(startLineForContent() + "\r\n" +
+                "Host: servicetalk.io\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "\r\n");
+        final String msg = "a\r\n" + repeatChar('x', 10) + (exceed ? "x" : "") + "\r\n" + "0\r\n\r\n";
+        if (exceed) {
+            TooLongFrameException e = assertThrows(TooLongFrameException.class, () -> writeInPieces(msg, 1));
+            assertThat(e.getMessage(),
+                    is(equalTo("Could not find CRLF (0x0d0a) within 2 bytes, while parsing line #5")));
+        } else {
+            writeInPieces(msg, 1);
+            assertStartLineForContent();
+            assertPayloadSize(10);
+        }
     }
 
     @ParameterizedTest(name = "{displayName} [{index}] exceed={0}")
@@ -1353,6 +1707,7 @@ abstract class HttpObjectDecoderTest {
                 "Host: bar\r\n" + // 11 bytes
                 "\r\n";
 
+        beforeNextMessage(testChannel);
         writeMsg(msg2, testChannel);
         HttpMetaData meta2 = assertStartLine(testChannel);
         assertSingleHeaderValue(meta2.headers(), "Host", "bar");
@@ -1431,6 +1786,12 @@ abstract class HttpObjectDecoderTest {
             }
         }
         return arguments;
+    }
+
+    private void writeInPieces(String msg, int pieceSize) {
+        for (int i = 0; i < msg.length(); i += pieceSize) {
+            channel().writeInbound(fromAscii(msg.substring(i, min(msg.length(), i + pieceSize))));
+        }
     }
 
     private static String repeatChar(char c, int count) {

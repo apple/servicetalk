@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018-2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -72,6 +72,7 @@ import static io.servicetalk.http.api.HeaderUtils.isConnectionClose;
 import static io.servicetalk.http.api.HeaderUtils.isTransferEncodingChunked;
 import static io.servicetalk.http.api.HttpHeaderNames.CONNECTION;
 import static io.servicetalk.http.api.HttpHeaderNames.CONTENT_LENGTH;
+import static io.servicetalk.http.api.HttpHeaderNames.HOST;
 import static io.servicetalk.http.api.HttpHeaderNames.SEC_WEBSOCKET_KEY1;
 import static io.servicetalk.http.api.HttpHeaderNames.SEC_WEBSOCKET_KEY2;
 import static io.servicetalk.http.api.HttpHeaderNames.SEC_WEBSOCKET_LOCATION;
@@ -163,6 +164,11 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
      * </pre>
      */
     private final boolean allowLFWithoutCR;
+    /**
+     * Parse a header field line without a colon as a header field with an empty value.
+     * See {@link H1SpecExceptions#allowHeaderWithoutColon()}.
+     */
+    private final boolean allowHeaderWithoutColon;
     @Nullable
     private T message;
     @Nullable
@@ -202,7 +208,7 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
                       final int maxStartLineLength, final int maxHeaderFieldLength,
                       final int maxTotalHeaderFieldsLength,
                       final boolean allowPrematureClosureBeforePayloadBody, final boolean allowLFWithoutCR,
-                      final CloseHandler closeHandler) {
+                      final boolean allowHeaderWithoutColon, final CloseHandler closeHandler) {
         super(alloc);
         this.closeHandler = requireNonNull(closeHandler);
         this.headersFactory = requireNonNull(headersFactory);
@@ -211,6 +217,7 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
         this.maxTotalHeaderFieldsLength = ensurePositive(maxTotalHeaderFieldsLength, "maxTotalHeaderFieldsLength");
         this.allowPrematureClosureBeforePayloadBody = allowPrematureClosureBeforePayloadBody;
         this.allowLFWithoutCR = allowLFWithoutCR;
+        this.allowHeaderWithoutColon = allowHeaderWithoutColon;
     }
 
     final HttpHeadersFactory headersFactory() {
@@ -232,6 +239,12 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
      * @param buffer the {@link Buffer} received.
      */
     protected abstract void handlePartialInitialLine(ChannelHandlerContext ctx, ByteBuf buffer);
+
+    /**
+     * Invoked on the first byte of a new message after skipping preface control characters, before the initial line is
+     * parsed. Throwing a {@link DecoderException} rejects the message and leaves the input unconsumed.
+     */
+    protected abstract void onMessageBegin();
 
     /**
      * Create a new {@link HttpMetaData} because a new request/response
@@ -258,6 +271,8 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
                 if (!skipControlCharacters(buffer)) {
                     return;
                 }
+                // Before the state change, so if it throws, a later decode with the same bytes throws again.
+                onMessageBegin();
                 currentState = State.READ_INITIAL;
             }
             // fallthrough to the next state
@@ -666,6 +681,7 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
         }
     }
 
+    @SuppressWarnings("PMD.PreserveStackTrace") // the cause is dropped for lines without a colon, see below
     private void parseHeaderLine(final HttpHeaders headers, final ByteBuf buffer, final int lfIndex,
                                  final int nonControlIndex) throws DecoderException {
         // https://tools.ietf.org/html/rfc7230#section-3.2
@@ -688,8 +704,14 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
         // Additional checks will be done by header validator
 
         final int nameStart = buffer.readerIndex();
-        final int nameEnd = buffer.forEachByte(nameStart, nonControlIndex - nameStart + 1, FIND_COLON);
-        if (nameEnd < 0) {
+        final int colonIndex = buffer.forEachByte(nameStart, nonControlIndex - nameStart + 1, FIND_COLON);
+        final int nameEnd;
+        if (colonIndex >= 0) {
+            nameEnd = colonIndex;
+        } else if (allowHeaderWithoutColon) {
+            // The whole line is the field-name, and the field-value is empty: same as "<line>:".
+            nameEnd = nonControlIndex + 1;
+        } else {
             throw newDecoderExceptionAtLine("Unable to find end of a header name in line ", parsingLine);
         }
         if (nameEnd == nameStart) {
@@ -715,6 +737,11 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
         try {
             headers.add(name, value);
         } catch (IllegalCharacterException cause) {
+            if (colonIndex < 0) {
+                // Without a colon the name is the whole line, which may contain a value. Keep it out of the message
+                // and drop the cause, its message includes the name too.
+                throw newDecoderExceptionAtLine("Invalid header line without a colon in line ", parsingLine);
+            }
             throw invalidHeaderNameOrValue(name, parsingLine, cause);
         }
         // Consume the header line bytes from the buffer.
@@ -748,6 +775,11 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
         assert message != null;
         if (!parseAllHeaders("headers", buffer, message.headers(), longLFIndex)) {
             return null;
+        }
+
+        if (isDecodingRequest()) {
+            // RFC 9112 section 3.2: a server MUST respond with 400 to a request with more than one Host field line.
+            validateSingleHost(message.headers().valuesIterator(HOST));
         }
 
         // Determine content-length here to apply validation as soon as header are read:
@@ -791,6 +823,15 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
             return State.READ_FIXED_LENGTH_CONTENT;
         } else {
             return State.READ_VARIABLE_LENGTH_CONTENT;
+        }
+    }
+
+    private static void validateSingleHost(final Iterator<? extends CharSequence> hosts) {
+        if (hosts.hasNext()) {
+            hosts.next();
+            if (hosts.hasNext()) {
+                throw new StacklessDecoderException("Multiple Host header field lines found");
+            }
         }
     }
 
@@ -884,7 +925,6 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
      */
     @SuppressWarnings("PMD.ExceptionAsFlowControl")
     static int getChunkSize(String hex) {
-        hex = hex.trim();
         for (int i = 0; i < hex.length(); ++i) {
             char c = hex.charAt(i);
             if (c == ';' || isWhitespace(c) || isISOControl(c)) {
@@ -893,6 +933,13 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
             }
         }
         try {
+            // chunk-size = 1*HEXDIG (RFC 9112, section 7.1), but parseUnsignedLong also accepts a leading '+'.
+            // Reject anything else up front, as we do for a signed content-length: if we read "+0" or " 0" as the
+            // last chunk and a proxy in front of us does not, the two disagree on where the message ends (request
+            // smuggling).
+            if (hex.isEmpty() || Character.digit(hex.charAt(0), 16) < 0) {
+                throw new NumberFormatException("chunk-size must start with a HEXDIG");
+            }
             final long value = parseUnsignedLong(hex, 16);
             if (value < 0 || value > Integer.MAX_VALUE) {
                 throw new NumberFormatException("Chunk size " + Long.toUnsignedString(value)
@@ -925,7 +972,8 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
         }
         final long longLFIndex = findCRLF(buffer, cumulationIndex, maxLineSize, parsingLine, allowLFWithoutCR);
         if (longLFIndex < 0) {
-            cumulationIndex = min(buffer.writerIndex(), cumulationIndex + maxLineSize);
+            // findCRLF scanned up to writerIndex, otherwise it would have thrown. Resume from there on the next read.
+            cumulationIndex = buffer.writerIndex();
         } else {
             cumulationIndex = crlfIndex(longLFIndex);
             ++parsingLine;
@@ -934,11 +982,11 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
     }
 
     /**
-     * find the next occurrence of CRLF in the buffer beginning at startIndex and looking no further than maxLineSize or
-     * the written portion of the buffer.
+     * find the next occurrence of CRLF in the buffer beginning at startIndex and looking no further than maxLineSize
+     * bytes from the start of the line ({@link ByteBuf#readerIndex()}) or the written portion of the buffer.
      *
-     * @param buffer source buffer
-     * @param startIndex initial scanning index
+     * @param buffer source buffer, its {@link ByteBuf#readerIndex()} must point to the start of the line
+     * @param startIndex initial scanning index, bytes between the start of the line and this index have no LF
      * @param maxLineSize maximum length of a line
      * @param parsingLine line count for error messages.
      * @param allowLFWithoutCR allow a LF without a proceeding CR to signify "end of line".
@@ -948,38 +996,39 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
      *     <li>Use {@link #crlfIndex(long)} to extract the offset of the [CR]?LF and {@link #crlfBeforeIndex(long)}
      *     to get the index immediately preceding the [CR]?LF</li>
      * </ul>
-     * @throws DecoderException if no LF or found in buffer
+     * @throws DecoderException if a LF without a preceding CR is found and {@code allowLFWithoutCR} is {@code false}
      * @throws TooLongFrameException if the line exceeds the permitted maximum
      */
-    private static long findCRLF(final ByteBuf buffer, int startIndex, final int maxLineSize, final int parsingLine,
-                                final boolean allowLFWithoutCR) {
-        final int maxToIndex = addWithOverflowProtection(startIndex, maxLineSize);
-        for (;;) {
-            final int toIndex = min(buffer.writerIndex(), maxToIndex);
-            final int lfIndex = findLF(buffer, startIndex, toIndex);
-            final boolean foundCR;
-            if (lfIndex == -1) {
-                if (toIndex - startIndex == maxLineSize) {
-                    throw new TooLongFrameException("Could not find CRLF (0x0d0a) within " + maxLineSize +
-                            " bytes, while parsing line #" + parsingLine);
-                }
-                return -2;
-            } else if (lfIndex == buffer.readerIndex()) {
-                if (allowLFWithoutCR) {
-                    return ((long) lfIndex) << 32 | lfIndex;
-                }
-                buffer.skipBytes(1);
-                ++startIndex;
-            } else if ((foundCR = buffer.getByte(lfIndex - 1) == CR) || allowLFWithoutCR) {
-                return foundCR ? ((long) lfIndex - 1) << 32 | lfIndex : ((long) lfIndex) << 32 | lfIndex;
-            } else if (lfIndex != maxToIndex) {
-                throw new DecoderException("Found LF (0x0a) but no CR (0x0d) before, while parsing line #" +
-                        parsingLine);
-            } else {
-                throw new TooLongFrameException("An HTTP line " + parsingLine + " is larger than " + maxLineSize +
-                        " bytes");
+    private static long findCRLF(final ByteBuf buffer, final int startIndex, final int maxLineSize,
+                                 final int parsingLine, final boolean allowLFWithoutCR) {
+        // A line can arrive across many reads; startIndex only skips what earlier reads already scanned.
+        final int lineStart = buffer.readerIndex();
+        final int maxToIndex = addWithOverflowProtection(lineStart, maxLineSize);
+        final int toIndex = min(buffer.writerIndex(), maxToIndex);
+        final int lfIndex = findLF(buffer, startIndex, toIndex);
+        final boolean foundCR;
+        if (lfIndex == -1) {
+            if (toIndex - lineStart == maxLineSize) {
+                throw new TooLongFrameException("Could not find CRLF (0x0d0a) within " + maxLineSize +
+                        " bytes, while parsing line #" + parsingLine);
             }
+            return -2;
+        } else if (lfIndex == lineStart) {
+            // An LF at readerIndex is the first byte of this line, so there is no CR before it. The previous byte
+            // belongs to already-consumed data (e.g. chunk-data ending in CR) and must not count as this line's CR.
+            if (allowLFWithoutCR) {
+                return ((long) lfIndex) << 32 | lfIndex;
+            }
+            throw bareLF(parsingLine);
+        } else if ((foundCR = buffer.getByte(lfIndex - 1) == CR) || allowLFWithoutCR) {
+            return foundCR ? ((long) lfIndex - 1) << 32 | lfIndex : ((long) lfIndex) << 32 | lfIndex;
+        } else {
+            throw bareLF(parsingLine);
         }
+    }
+
+    private static DecoderException bareLF(final int parsingLine) {
+        return new DecoderException("Found LF (0x0a) but no CR (0x0d) before, while parsing line #" + parsingLine);
     }
 
     private static int crlfIndex(long index) {
