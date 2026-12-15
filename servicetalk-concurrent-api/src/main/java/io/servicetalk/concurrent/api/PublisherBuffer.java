@@ -314,35 +314,44 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
                 // If we are ADDING and maybeAccumulator has changed then either it should have terminated or
                 // a new accumulator has been received. If a new accumulator is received, we will finish the current
                 // accumulator and emit the result.
-                // Use the next accumulator if the current one is already on the way to the target. In that case keep
-                // the holder visible after adding, so that `itemsTerminated` still defers to the delivering thread.
-                @SuppressWarnings("unchecked")
-                final NextAccumulatorHolder<T, B> deliveringHolder =
-                        NextAccumulatorHolder.class.equals(cMaybeAccumulator.getClass()) ?
-                                (NextAccumulatorHolder<T, B>) cMaybeAccumulator : null;
-                final Object addingState = deliveringHolder == null ? ADDING : deliveringHolder.adding;
-                if (maybeAccumulatorUpdater.compareAndSet(this, cMaybeAccumulator, addingState)) {
+                if (NextAccumulatorHolder.class.equals(cMaybeAccumulator.getClass())) {
+                    // The current accumulator is on the way to the target, so add to the next one. Keep the holder
+                    // visible after adding, so that `itemsTerminated` still defers to the delivering thread.
                     @SuppressWarnings("unchecked")
-                    final Accumulator<T, B> accumulator = deliveringHolder == null ?
-                            (Accumulator<T, B>) cMaybeAccumulator : deliveringHolder.accumulator;
-                    accumulator.accumulate(item);
-                    final Object afterAdding = deliveringHolder == null ? accumulator : deliveringHolder;
-                    // ADDING after adding to the holder's accumulator means the delivering thread is done.
-                    final Object nextState = maybeAccumulatorUpdater.updateAndGet(this,
-                            prev -> prev == addingState ? afterAdding : prev == ADDING ? accumulator : prev);
-                    if (nextState == afterAdding || nextState == accumulator || nextState == TERMINATED) {
+                    final NextAccumulatorHolder<T, B> holder = (NextAccumulatorHolder<T, B>) cMaybeAccumulator;
+                    if (maybeAccumulatorUpdater.compareAndSet(this, holder, holder.adding)) {
+                        holder.accumulator.accumulate(item);
+                        // ADDING means the delivering thread is done and the holder's accumulator is now current.
+                        final Object nextState = maybeAccumulatorUpdater.updateAndGet(this,
+                                prev -> prev == holder.adding ? holder : prev == ADDING ? holder.accumulator : prev);
+                        if (nextState != holder) {
+                            deliverIfNextBoundaryArrived(holder.accumulator, nextState, target);
+                        }
                         return;
                     }
-                    // Received the next boundary while adding, deliver current accumulator and unwrap the next boundary
+                } else if (maybeAccumulatorUpdater.compareAndSet(this, cMaybeAccumulator, ADDING)) {
                     @SuppressWarnings("unchecked")
-                    final NextAccumulatorHolder<T, B> holder = (NextAccumulatorHolder<T, B>) nextState;
-                    try {
-                        deliverOnNext(accumulator, target);
-                    } finally {
-                        unwrapHolderState(holder);
-                    }
+                    final Accumulator<T, B> accumulator = (Accumulator<T, B>) cMaybeAccumulator;
+                    accumulator.accumulate(item);
+                    deliverIfNextBoundaryArrived(accumulator, maybeAccumulatorUpdater.accumulateAndGet(this,
+                            accumulator, (prev, next) -> prev == ADDING ? next : prev), target);
                     return;
                 }
+            }
+        }
+
+        private <T, B> void deliverIfNextBoundaryArrived(final Accumulator<T, B> accumulator, final Object nextState,
+                                                         final Subscriber<? super B> target) {
+            if (nextState == accumulator || nextState == TERMINATED) {
+                return;
+            }
+            // Received the next boundary while adding, deliver current accumulator and unwrap the next boundary
+            @SuppressWarnings("unchecked")
+            final NextAccumulatorHolder<T, B> holder = (NextAccumulatorHolder<T, B>) nextState;
+            try {
+                deliverOnNext(accumulator, target);
+            } finally {
+                unwrapHolderState(holder);
             }
         }
 

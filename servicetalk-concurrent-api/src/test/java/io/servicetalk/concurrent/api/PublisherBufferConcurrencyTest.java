@@ -156,7 +156,6 @@ class PublisherBufferConcurrencyTest {
         final TestPublisherSubscriber<Integer> subscriber = new TestPublisherSubscriber<>();
         final CountDownLatch deliveryStarted = new CountDownLatch(1);
         final CountDownLatch releaseDelivery = new CountDownLatch(1);
-        final CountDownLatch boundaryReturned = new CountDownLatch(1);
         final AtomicBoolean firstDelivery = new AtomicBoolean(true);
         toSource(original.buffer(strategyOf(boundaries)).beforeOnNext(__ -> {
             if (firstDelivery.getAndSet(false)) {
@@ -169,13 +168,13 @@ class PublisherBufferConcurrencyTest {
         original.onNext(1);
 
         // The next boundary closes the first buffer, and its delivery blocks inside onNext.
-        EXEC.executor().submit(() -> boundaries.onNext(new SummingAccumulator()))
-                .beforeFinally(boundaryReturned::countDown).subscribe();
+        final Future<Void> delivery = EXEC.executor().submit(() -> boundaries.onNext(new SummingAccumulator()))
+                .toFuture();
         await(deliveryStarted);
         original.onNext(2);
         terminate(original, fail);
         releaseDelivery.countDown();
-        await(boundaryReturned);
+        delivery.get();
 
         // Every thread that signals is done, nothing is pending: assert the order that was actually observed.
         assertThat(subscriber.pollAllOnNext(), contains(1, 2));
@@ -190,7 +189,6 @@ class PublisherBufferConcurrencyTest {
         final TestPublisherSubscriber<Integer> subscriber = new TestPublisherSubscriber<>();
         final CountDownLatch finishStarted = new CountDownLatch(1);
         final CountDownLatch releaseFinish = new CountDownLatch(1);
-        final CountDownLatch boundaryReturned = new CountDownLatch(1);
         toSource(original.buffer(strategyOf(boundaries))).subscribe(subscriber);
         subscriber.awaitSubscription().request(Long.MAX_VALUE);
         boundaries.onNext(new SummingAccumulator() {
@@ -204,13 +202,13 @@ class PublisherBufferConcurrencyTest {
         original.onNext(1);
 
         // The next boundary closes the first buffer, and the thread that emits it is blocked in finish().
-        EXEC.executor().submit(() -> boundaries.onNext(new SummingAccumulator()))
-                .beforeFinally(boundaryReturned::countDown).subscribe();
+        final Future<Void> delivery = EXEC.executor().submit(() -> boundaries.onNext(new SummingAccumulator()))
+                .toFuture();
         await(finishStarted);
         original.onNext(2);
         terminate(original, fail);
         releaseFinish.countDown();
-        await(boundaryReturned);
+        delivery.get();
 
         // Every thread that signals is done, nothing is pending: assert the order that was actually observed.
         assertThat(subscriber.pollAllOnNext(), contains(1, 2));
@@ -225,7 +223,6 @@ class PublisherBufferConcurrencyTest {
         final TestPublisherSubscriber<Integer> subscriber = new TestPublisherSubscriber<>();
         final CountDownLatch deliveryStarted = new CountDownLatch(1);
         final CountDownLatch releaseDelivery = new CountDownLatch(1);
-        final CountDownLatch boundaryReturned = new CountDownLatch(1);
         final AtomicBoolean firstDelivery = new AtomicBoolean(true);
         toSource(original.buffer(strategyOf(boundaries)).beforeOnNext(__ -> {
             if (firstDelivery.getAndSet(false)) {
@@ -237,12 +234,12 @@ class PublisherBufferConcurrencyTest {
         boundaries.onNext(new SummingAccumulator());
         original.onNext(1);
 
-        EXEC.executor().submit(() -> boundaries.onNext(new SummingAccumulator()))
-                .beforeFinally(boundaryReturned::countDown).subscribe();
+        final Future<Void> delivery = EXEC.executor().submit(() -> boundaries.onNext(new SummingAccumulator()))
+                .toFuture();
         await(deliveryStarted);
         terminate(original, fail);
         releaseDelivery.countDown();
-        await(boundaryReturned);
+        delivery.get();
 
         assertThat(subscriber.pollAllOnNext(), contains(1));
         assertTerminal(subscriber, fail);
