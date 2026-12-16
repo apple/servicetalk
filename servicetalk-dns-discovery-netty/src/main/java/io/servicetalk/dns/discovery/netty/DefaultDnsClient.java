@@ -296,7 +296,7 @@ final class DefaultDnsClient implements DnsClient {
         requireNonNull(serviceName);
         return defer(() -> {
         // State per subscribe requires defer so each subscribe gets independent state.
-        final Map<String, ARecordPublisher> aRecordMap = new HashMap<>(8);
+        final Map<HostAndPort, ARecordPublisher> aRecordMap = new HashMap<>(8);
         final Map<InetSocketAddress, Integer> availableAddresses = srvFilterDuplicateEvents ?
                 new HashMap<>(8) : emptyMap();
         final DnsDiscoveryObserver discoveryObserver = newDiscoveryObserver(serviceName);
@@ -309,12 +309,13 @@ final class DefaultDnsClient implements DnsClient {
                 .flatMapMerge(srvEvent -> {
                 assertInEventloop();
                 if (AVAILABLE.equals(srvEvent.status())) {
-                    final String srvHostName = srvEvent.address().hostName();
+                    final HostAndPort srvAddress = srvEvent.address();
+                    final String srvHostName = srvAddress.hostName();
                     // Registered up front and serving this target for its whole lifetime, so a concurrent SRV
                     // removal always finds it (even mid-backoff) and the target cannot be resurrected.
                     final ARecordPublisher aPublisher = new ARecordPublisher(srvHostName, discoveryObserver, true);
-                    if (aRecordMap.putIfAbsent(srvHostName, aPublisher) != null) {
-                        return newDuplicateSrv(serviceName, srvHostName);
+                    if (aRecordMap.putIfAbsent(srvAddress, aPublisher) != null) {
+                        return newDuplicateSrv(serviceName, srvAddress.toString());
                     }
                     // NXDOMAIN = invalidation for A queries part of SRV lookups for backwards compatibility.
                     // This is a behavior difference between plain A lookups and SRV rooted A lookups.
@@ -322,10 +323,10 @@ final class DefaultDnsClient implements DnsClient {
                             recoverWithInactiveEvents(aPublisher, false, true);
                     // Drop our own entry (key+value) on termination so a re-added host's publisher isn't clobbered.
                     return (srvFilterDuplicateEvents ?
-                            srvFilterDups(returnPub, availableAddresses, srvEvent.address().port()) :
+                            srvFilterDups(returnPub, availableAddresses, srvAddress.port()) :
                             returnPub.map(ev -> mapEventList(ev, inetAddress ->
-                                    new InetSocketAddress(inetAddress, srvEvent.address().port()))))
-                            .beforeFinally(() -> aRecordMap.remove(srvHostName, aPublisher))
+                                    new InetSocketAddress(inetAddress, srvAddress.port()))))
+                            .beforeFinally(() -> aRecordMap.remove(srvAddress, aPublisher))
                             .onErrorComplete(); // an SRV removal cancels the A publisher; don't fail the SRV stream.
                 } else if (srvEvent instanceof SrvInactiveEvent) {
                     // Unwrap the list so we can use it in SrvInactiveCombinerOperator below.
@@ -333,7 +334,7 @@ final class DefaultDnsClient implements DnsClient {
                 } else {
                     final String srvHostName = srvEvent.address().hostName();
                     ttlCache.clearMinTtl(srvHostName);
-                    final ARecordPublisher aPublisher = aRecordMap.remove(srvHostName);
+                    final ARecordPublisher aPublisher = aRecordMap.remove(srvEvent.address());
                     if (aPublisher != null) {
                         // Cancel the A publisher (resolving, mid-backoff, or not yet subscribed) so
                         // recoverWithInactiveEvents retracts its last-known addresses and it terminates.
@@ -856,6 +857,10 @@ final class DefaultDnsClient implements DnsClient {
                         } catch (final Throwable error) {
                             // Rule 2.13: a throwing subscriber is a revoking terminal (see shouldRevokeState).
                             handleTerminalError0(newExceptionNormalReturn(error));
+                            return;
+                        }
+                        if (cancellableForQuery == TERMINATED) {
+                            // Cancelled from onNext; don't overwrite TERMINATED with a retry.
                             return;
                         }
                         if (--pendingRequests == 0) {

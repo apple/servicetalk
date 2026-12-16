@@ -53,6 +53,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
@@ -69,6 +70,7 @@ import static io.servicetalk.dns.discovery.netty.DnsResolverAddressTypes.IPV6_ON
 import static io.servicetalk.dns.discovery.netty.DnsResolverAddressTypes.IPV6_PREFERRED;
 import static io.servicetalk.dns.discovery.netty.DnsTestUtils.nextIp;
 import static io.servicetalk.dns.discovery.netty.DnsTestUtils.nextIp6;
+import static io.servicetalk.dns.discovery.netty.NoopDnsServiceDiscovererObserver.NoopDnsResolutionObserver;
 import static io.servicetalk.dns.discovery.netty.TestRecordStore.createCnameRecord;
 import static io.servicetalk.dns.discovery.netty.TestRecordStore.createSrvRecord;
 import static io.servicetalk.transport.netty.internal.AddressUtils.localAddress;
@@ -550,6 +552,78 @@ class DefaultDnsClientTest {
             }
         }
         assertThat("expected the removed SRV target's address to be retracted", retracted, is(true));
+    }
+
+    @Test
+    void srvCancelFromNxDomainInactiveEventStopsResolution() throws Exception {
+        final String targetDomain1 = "target1.mysvc.servicetalk.io";
+        final AtomicInteger targetResolutions = new AtomicInteger();
+        setup(builder -> builder.observer(discoveryName -> resolutionName -> {
+            if (resolutionName.startsWith(targetDomain1)) {
+                targetResolutions.incrementAndGet();
+            }
+            return NoopDnsResolutionObserver.INSTANCE;
+        }));
+        final String domain = "sd.servicetalk.io";
+        final int targetPort = 9876;
+        final String ip1 = nextIp();
+        recordStore.addSrv(domain, targetDomain1, targetPort, DEFAULT_TTL);
+        recordStore.addIPv4Address(targetDomain1, DEFAULT_TTL, ip1);
+
+        // Subscribe without flatMapConcatIterable so the A publisher has demand left when it emits the inactive event.
+        TestPublisherSubscriber<Collection<ServiceDiscovererEvent<InetSocketAddress>>> subscriber =
+                new TestPublisherSubscriber<>();
+        toSource(client.dnsSrvQuery(domain)
+                .takeWhile(events -> events.stream().allMatch(event -> AVAILABLE.equals(event.status()))))
+                .subscribe(subscriber);
+        subscriber.awaitSubscription().request(Long.MAX_VALUE);
+        Collection<ServiceDiscovererEvent<InetSocketAddress>> signals = subscriber.takeOnNext();
+        assertNotNull(signals);
+        assertHasEvent(signals, ip1, targetPort, AVAILABLE);
+
+        recordStore.removeIPv4Addresses(targetDomain1);
+        advanceTime();
+        subscriber.awaitOnComplete();
+
+        final int resolutionsAtCancel = targetResolutions.get();
+        for (int i = 0; i < 5; i++) {
+            advanceTime();
+        }
+        assertThat(targetResolutions.get(), is(resolutionsAtCancel));
+    }
+
+    @Test
+    void srvSameTargetDifferentPortsTrackedIndependently() throws Exception {
+        setup();
+        final String domain = "sd.servicetalk.io";
+        final String targetDomain1 = "target1.mysvc.servicetalk.io";
+        final int targetPort1 = 9876;
+        final int targetPort2 = 9877;
+        final String ip1 = nextIp();
+        recordStore.addSrv(domain, targetDomain1, targetPort1, DEFAULT_TTL);
+        recordStore.addSrv(domain, targetDomain1, targetPort2, DEFAULT_TTL);
+        recordStore.addIPv4Address(targetDomain1, DEFAULT_TTL, ip1);
+
+        TestPublisherSubscriber<ServiceDiscovererEvent<InetSocketAddress>> subscriber = dnsSrvQuery(domain);
+        subscriber.awaitSubscription().request(10);
+        List<ServiceDiscovererEvent<InetSocketAddress>> signals = subscriber.takeOnNext(2);
+        assertHasEvent(signals, ip1, targetPort1, AVAILABLE);
+        assertHasEvent(signals, ip1, targetPort2, AVAILABLE);
+
+        recordStore.removeSrv(domain, targetDomain1, targetPort1, DEFAULT_TTL);
+        advanceTime();
+        assertEvent(subscriber.takeOnNext(), ip1, targetPort1, EXPIRED);
+
+        // The remaining port's A resolution must survive its sibling's removal.
+        final String ip2 = nextIp();
+        recordStore.addIPv4Address(targetDomain1, DEFAULT_TTL, ip2);
+        // The prior TTL re-query may still be in flight, so its follow-up can be scheduled past one advanceTime().
+        Supplier<ServiceDiscovererEvent<InetSocketAddress>> next;
+        while ((next = subscriber.pollOnNext(20, MILLISECONDS)) == null) {
+            advanceTime();
+        }
+        assertEvent(next.get(), ip2, targetPort2, AVAILABLE);
+        assertThat(subscriber.pollTerminal(50, MILLISECONDS), is(nullValue()));
     }
 
     @ParameterizedTest(name = "{displayName} [{index}] srvFilterDuplicateEvents={0}")
