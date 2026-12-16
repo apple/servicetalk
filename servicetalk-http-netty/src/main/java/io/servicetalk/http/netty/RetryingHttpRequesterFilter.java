@@ -27,7 +27,6 @@ import io.servicetalk.concurrent.api.Executor;
 import io.servicetalk.concurrent.api.Publisher;
 import io.servicetalk.concurrent.api.RetryStrategies;
 import io.servicetalk.concurrent.api.Single;
-import io.servicetalk.concurrent.api.SingleTerminalSignalConsumer;
 import io.servicetalk.http.api.FilterableReservedStreamingHttpConnection;
 import io.servicetalk.http.api.FilterableStreamingHttpClient;
 import io.servicetalk.http.api.HttpExecutionStrategies;
@@ -53,7 +52,6 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -239,15 +237,11 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
 
             @Override
             public Completable apply(final int count, final Throwable t) {
-                final boolean lbNotReady = lbEventStream != null && t instanceof NoAvailableHostException;
-                if (requestBudget != null && !lbNotReady) {
-                    requestBudget.attemptFailed(count - lbNotReadyCount, t);
-                }
                 if (count > maxTotalRetries) {
                     return failed(t);
                 }
 
-                if (lbNotReady) {
+                if (lbEventStream != null && t instanceof NoAvailableHostException) {
                     ++lbNotReadyCount;
                     final Completable onHostsAvailable = lbEventStream
                             .onCompleteError(() -> new IllegalStateException("Subscriber listening for " +
@@ -273,19 +267,21 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
                     BackOffPolicy backOffPolicy = retryFor.apply(requestMetaData, t);
                     if (backOffPolicy != NO_RETRIES) {
                         final int offsetCount = count - lbNotReadyCount;
-                        if (requestBudget != null) {
-                            // The backoff strategy enforces its own maxRetries only after the fact, so check it here:
-                            // a budget asked first would pay for a retry that never happens.
-                            if (offsetCount > backOffPolicy.maxRetries) {
-                                return failed(t);
-                            }
-                            final RetryDecision decision = requestBudget.tryRetry(offsetCount, t);
-                            if (decision != RetryDecision.ALLOWED) {
-                                if (decision == RetryDecision.DENIED && retryCallbacks != null) {
+                        // Checked before the budget is asked, which would otherwise pay for a retry the strategy
+                        // then refuses.
+                        if (!backOffPolicy.allowsRetry(offsetCount)) {
+                            return failed(t);
+                        }
+                        if (requestBudget != null && !requestBudget.tryRetry(offsetCount, t)) {
+                            if (retryCallbacks != null) {
+                                try {
                                     retryCallbacks.retryDenied(count, requestMetaData, t);
+                                } catch (Throwable cbError) {
+                                    LOGGER.error("Unexpected exception from retryDenied. " +
+                                            "User-defined functions should not throw.", cbError);
                                 }
-                                return failed(t);
                             }
+                            return failed(t);
                         }
                         Completable retryWhen = backOffPolicy.newStrategy(executor).apply(offsetCount, t);
                         if (t instanceof DelayedRetryException) {
@@ -369,14 +365,18 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
                 single = attempts(delegate, request, originalMessageBody,
                         newRetryStrategy(request, executionContext(), true, null));
             } else {
-                // The budget tracks each subscribe, so the retry strategy is created per subscribe too. Its terminal
-                // signal precedes returnOriginalResponses below, so a returned error response counts as a failure.
+                // The budget tracks each subscribe, so the retry strategy is created per subscribe too. Success is
+                // reported before returnOriginalResponses below, so a returned error response doesn't count as one.
                 single = Single.defer(() -> {
-                    final GuardedRequestBudget requestBudget =
-                            new GuardedRequestBudget(retryBudget.newRequest(request));
+                    final GuardedRequestBudget requestBudget = GuardedRequestBudget.newRequest(retryBudget, request);
+                    if (requestBudget == null) {
+                        return attempts(delegate, request, originalMessageBody,
+                                newRetryStrategy(request, executionContext(), true, null))
+                                .shareContextOnSubscribe();
+                    }
                     return attempts(delegate, request, originalMessageBody,
                             newRetryStrategy(request, executionContext(), true, requestBudget))
-                            .beforeFinally(requestBudget)
+                            .beforeOnSuccess(__ -> requestBudget.onSuccess())
                             .shareContextOnSubscribe();
                 });
             }
@@ -784,6 +784,10 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
             return new BackOffPolicy(initialDelay, jitter, maxDelay, timerExecutor, true, maxRetries);
         }
 
+        boolean allowsRetry(final int retryCount) {
+            return retryCount <= maxRetries;
+        }
+
         /**
          * Builds a new retry strategy {@link BiIntFunction} for retrying with
          * {@link Publisher#retryWhen(BiIntFunction)}, {@link Single#retryWhen(BiIntFunction)}, and
@@ -795,7 +799,7 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
          */
         public BiIntFunction<Throwable, Completable> newStrategy(final Executor alternativeTimerExecutor) {
             if (initialDelay == null) {
-                return (count, throwable) -> count <= maxRetries ? completed() : failed(throwable);
+                return (count, throwable) -> allowsRetry(count) ? completed() : failed(throwable);
             } else {
                 assert jitter != null;
                 final Executor effectiveExecutor = timerExecutor == null ?
@@ -1317,122 +1321,45 @@ public final class RetryingHttpRequesterFilter implements StreamingHttpClientFil
         }
     }
 
-    private enum RetryDecision {
-        ALLOWED,
-        DENIED,
-        /**
-         * The request already ended, e.g. it was cancelled while the failure was evaluated.
-         */
-        REQUEST_ENDED
-    }
-
     /**
-     * Keeps calls to a {@link RequestBudget} from overlapping and drops those after the request ends, without running
-     * the budget under a lock. Success and failure follow every hook call on the same chain, so only a cancel, which
-     * arrives on the caller's thread, can find a hook in progress.
+     * Logs exceptions from a {@link RequestBudget}, so a faulty budget denies retries rather than failing requests.
      */
-    private static final class GuardedRequestBudget implements SingleTerminalSignalConsumer<StreamingHttpResponse> {
-        private static final AtomicIntegerFieldUpdater<GuardedRequestBudget> stateUpdater =
-                AtomicIntegerFieldUpdater.newUpdater(GuardedRequestBudget.class, "state");
-        // attemptFailed and tryRetry run as IDLE -> IN_HOOK -> IDLE. Success and failure move IDLE -> DONE. A cancel
-        // moves IDLE -> DONE, or IN_HOOK -> CANCEL_PENDING, which the hook moves to DONE when it returns and then
-        // reports the cancel.
-        private static final int IDLE = 0;
-        private static final int IN_HOOK = 1;
-        private static final int CANCEL_PENDING = 2;
-        private static final int DONE = 3;
-
+    private static final class GuardedRequestBudget {
         private final RequestBudget delegate;
-        private volatile int state;
 
-        GuardedRequestBudget(final RequestBudget delegate) {
-            this.delegate = requireNonNull(delegate, "newRequest returned null");
+        private GuardedRequestBudget(final RequestBudget delegate) {
+            this.delegate = delegate;
         }
 
-        void attemptFailed(final int attempt, final Throwable cause) {
-            if (!stateUpdater.compareAndSet(this, IDLE, IN_HOOK)) {
-                return;
-            }
+        /**
+         * @return {@code null} if the request should run without a budget.
+         */
+        @Nullable
+        static GuardedRequestBudget newRequest(final RetryBudget retryBudget, final HttpRequestMetaData request) {
             try {
-                delegate.attemptFailed(attempt, cause);
+                return new GuardedRequestBudget(requireNonNull(retryBudget.newRequest(request),
+                        "newRequest returned null"));
             } catch (Throwable t) {
-                logUnexpected("attemptFailed", t);
+                LOGGER.error("Unexpected exception from {}.newRequest, running the request without a budget. " +
+                        "User-defined functions should not throw.", retryBudget, t);
+                return null;
             }
-            exitHook();
         }
 
-        RetryDecision tryRetry(final int attempt, final Throwable cause) {
-            if (!stateUpdater.compareAndSet(this, IDLE, IN_HOOK)) {
-                return RetryDecision.REQUEST_ENDED;
-            }
-            RetryDecision decision;
+        boolean tryRetry(final int attempt, final Throwable cause) {
             try {
-                decision = delegate.tryRetry(attempt, cause) ? RetryDecision.ALLOWED : RetryDecision.DENIED;
+                return delegate.tryRetry(attempt, cause);
             } catch (Throwable t) {
                 logUnexpected("tryRetry", t);
-                decision = RetryDecision.DENIED;
-            }
-            return exitHook() ? decision : RetryDecision.REQUEST_ENDED;
-        }
-
-        /**
-         * @return {@code false} if the request was cancelled during the hook, which has now been reported.
-         */
-        private boolean exitHook() {
-            if (stateUpdater.compareAndSet(this, IN_HOOK, IDLE)) {
-                return true;
-            }
-            state = DONE;
-            notifyCancel();
-            return false;
-        }
-
-        @Override
-        public void onSuccess(@Nullable final StreamingHttpResponse result) {
-            if (stateUpdater.compareAndSet(this, IDLE, DONE)) {
-                try {
-                    delegate.onSuccess();
-                } catch (Throwable t) {
-                    logUnexpected("onSuccess", t);
-                }
+                return false;
             }
         }
 
-        @Override
-        public void onError(final Throwable throwable) {
-            if (stateUpdater.compareAndSet(this, IDLE, DONE)) {
-                try {
-                    delegate.onFailure(throwable);
-                } catch (Throwable t) {
-                    logUnexpected("onFailure", t);
-                }
-            }
-        }
-
-        @Override
-        public void cancel() {
-            for (;;) {
-                final int current = state;
-                if (current == IDLE) {
-                    if (stateUpdater.compareAndSet(this, IDLE, DONE)) {
-                        notifyCancel();
-                        return;
-                    }
-                } else if (current == IN_HOOK) {
-                    if (stateUpdater.compareAndSet(this, IN_HOOK, CANCEL_PENDING)) {
-                        return;
-                    }
-                } else {
-                    return;
-                }
-            }
-        }
-
-        private void notifyCancel() {
+        void onSuccess() {
             try {
-                delegate.onCancel();
+                delegate.onSuccess();
             } catch (Throwable t) {
-                logUnexpected("onCancel", t);
+                logUnexpected("onSuccess", t);
             }
         }
 

@@ -24,7 +24,9 @@ import io.servicetalk.http.netty.RetryingHttpRequesterFilter.HttpResponseExcepti
  * A limit on retries across all requests of a {@link RetryingHttpRequesterFilter}, in addition to the per-request
  * limits of {@link BackOffPolicy} and {@link Builder#maxTotalRetries(int)}.
  * <p>
- * Implementations must be thread-safe, and must neither block nor throw.
+ * Implementations must be thread-safe and must not block. An exception from a budget is logged: from
+ * {@link #newRequest(HttpRequestMetaData)} the request runs without a budget, and from
+ * {@link RequestBudget#tryRetry(int, Throwable)} the retry is denied.
  *
  * @see Builder#retryBudget(RetryBudget)
  * @see RetryBudgets
@@ -43,48 +45,25 @@ public interface RetryBudget {
     /**
      * Tracks one request against a {@link RetryBudget}.
      * <p>
-     * For every failed attempt, {@link #attemptFailed(int, Throwable)} is called, followed by
-     * {@link #tryRetry(int, Throwable)} if the failure is retryable and the request has retries left. The request
-     * ends with exactly one of {@link #onSuccess()}, {@link #onFailure(Throwable)} or {@link #onCancel()}. Calls for
-     * one request never overlap, and none follow its end.
+     * {@link #tryRetry(int, Throwable)} is called for every failed attempt that is retryable while the request has
+     * retries left, and {@link #onSuccess()} once if the request succeeds. Calls for one request never overlap.
      */
     interface RequestBudget {
-
-        /**
-         * An attempt failed. Waiting for the load balancer to become ready is not an attempt.
-         *
-         * @param attempt the 1-based number of the attempt that failed.
-         * @param cause the failure.
-         */
-        default void attemptFailed(int attempt, Throwable cause) {
-        }
 
         /**
          * Whether to retry the request after attempt {@code attempt} failed. A denied retry fails the request with
          * {@code cause}.
          *
-         * @param attempt the 1-based number of the attempt that failed.
+         * @param attempt the 1-based number of the attempt that failed. Waiting for the load balancer to become
+         * ready is not an attempt.
          * @param cause the failure.
          * @return {@code true} to allow the retry.
          */
         boolean tryRetry(int attempt, Throwable cause);
 
         /**
-         * The request succeeded.
+         * The request succeeded: its last response was not mapped to an {@link HttpResponseException}.
          */
         void onSuccess();
-
-        /**
-         * The request failed.
-         *
-         * @param cause the last failure. An {@link HttpResponseException} if the last response was mapped to one,
-         * even when the response is returned to the caller.
-         */
-        void onFailure(Throwable cause);
-
-        /**
-         * The request was cancelled.
-         */
-        void onCancel();
     }
 }

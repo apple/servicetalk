@@ -106,18 +106,6 @@ class RetryBudgetsTest {
     }
 
     @Test
-    void tokenBucketFailureAndCancelDoNotRefund() {
-        TokenBucketRetryBudget budget = tokenBucket(10, 4);
-        RequestBudget failed = budget.newRequest(REQUEST);
-        failed.tryRetry(1, DELIBERATE_EXCEPTION);
-        failed.onFailure(DELIBERATE_EXCEPTION);
-        RequestBudget cancelled = budget.newRequest(REQUEST);
-        cancelled.tryRetry(1, DELIBERATE_EXCEPTION);
-        cancelled.onCancel();
-        assertThat(budget.tokens(), is(2));
-    }
-
-    @Test
     void tokenBucketDefaultCosts() {
         TokenBucketRetryBudget budget = (TokenBucketRetryBudget) RetryBudgets.tokenBucket();
         assertThat(budget.tokens(), is(500));

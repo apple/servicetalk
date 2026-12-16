@@ -298,7 +298,9 @@ A retry budget limits retries across requests rather than per request: when many
 them is retried. Configure one with `RetryingHttpRequesterFilter.Builder#retryBudget`; for a budget per host of a
 multi-address client, add the filter in the client's initializer with a new budget for each host.
 `RetryBudgets.tokenBucket()` provides a token bucket, and `RetryBudget` can be implemented for other algorithms. A denied
-retry fails the request with the failure that triggered it, and calls `RetryCallbacks#retryDenied`.
+retry fails the request with the failure that triggered it, and calls `RetryCallbacks#retryDenied`. The budget doesn't
+cover retries of `reserveConnection`, and it sees only HTTP responses: a gRPC error arrives with HTTP status 200, so it
+counts as a success.
 
 * link:{source-root}/servicetalk-examples/http/retry/src/main/java/io/servicetalk/examples/http/retry/RetryBudgetClient.java[Retry budget example]
 * link:{source-root}/servicetalk-examples/http/retry/src/main/java/io/servicetalk/examples/http/retry/RetryBudgetUrlClient.java[Retry budget per host example]

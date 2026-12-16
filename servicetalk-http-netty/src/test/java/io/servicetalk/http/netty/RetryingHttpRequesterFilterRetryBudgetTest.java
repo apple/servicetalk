@@ -20,9 +20,7 @@ import io.servicetalk.concurrent.api.Executor;
 import io.servicetalk.concurrent.api.Publisher;
 import io.servicetalk.concurrent.api.Single;
 import io.servicetalk.concurrent.api.TestCompletable;
-import io.servicetalk.concurrent.api.TestExecutor;
 import io.servicetalk.concurrent.api.TestPublisher;
-import io.servicetalk.concurrent.test.internal.TestSingleSubscriber;
 import io.servicetalk.http.api.BlockingHttpClient;
 import io.servicetalk.http.api.FilterableStreamingHttpClient;
 import io.servicetalk.http.api.HttpExecutionContext;
@@ -30,7 +28,6 @@ import io.servicetalk.http.api.HttpRequestMetaData;
 import io.servicetalk.http.api.HttpResponseStatus;
 import io.servicetalk.http.api.StreamingHttpRequest;
 import io.servicetalk.http.api.StreamingHttpResponse;
-import io.servicetalk.http.netty.RetryBudget.RequestBudget;
 import io.servicetalk.http.netty.RetryingHttpRequesterFilter.BackOffPolicy;
 import io.servicetalk.http.netty.RetryingHttpRequesterFilter.Builder;
 import io.servicetalk.http.netty.RetryingHttpRequesterFilter.ContextAwareRetryingHttpClientFilter;
@@ -50,7 +47,6 @@ import javax.annotation.Nullable;
 import static io.servicetalk.buffer.netty.BufferAllocators.DEFAULT_ALLOCATOR;
 import static io.servicetalk.client.api.LoadBalancerReadyEvent.LOAD_BALANCER_READY_EVENT;
 import static io.servicetalk.concurrent.api.Executors.immediate;
-import static io.servicetalk.concurrent.api.SourceAdapters.toSource;
 import static io.servicetalk.concurrent.internal.DeliberateException.DELIBERATE_EXCEPTION;
 import static io.servicetalk.http.api.DefaultHttpHeadersFactory.INSTANCE;
 import static io.servicetalk.http.api.HttpExecutionStrategies.offloadAll;
@@ -66,16 +62,13 @@ import static io.servicetalk.http.api.StreamingHttpRequests.newRequest;
 import static io.servicetalk.http.api.StreamingHttpResponses.newResponse;
 import static io.servicetalk.http.netty.HttpClients.forSingleAddress;
 import static io.servicetalk.http.netty.HttpServers.forAddress;
-import static io.servicetalk.http.netty.RetryingHttpRequesterFilter.BackOffPolicy.ofConstantBackoffDeltaJitter;
 import static io.servicetalk.http.netty.RetryingHttpRequesterFilter.BackOffPolicy.ofImmediate;
 import static io.servicetalk.http.netty.RetryingHttpRequesterFilter.BackOffPolicy.ofNoRetries;
 import static io.servicetalk.transport.netty.internal.AddressUtils.localAddress;
 import static io.servicetalk.transport.netty.internal.AddressUtils.serverHostAndPort;
-import static java.time.Duration.ZERO;
-import static java.time.Duration.ofSeconds;
-import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.emptyArray;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.sameInstance;
@@ -91,6 +84,18 @@ class RetryingHttpRequesterFilterRetryBudgetTest {
     private final RecordingRetryBudget budget = new RecordingRetryBudget();
     private volatile boolean consumeRequestBody;
 
+    private static final RetryingHttpRequesterFilter.RetryCallbacks THROWING_RETRY_DENIED =
+            new RetryingHttpRequesterFilter.RetryCallbacks() {
+                @Override
+                public void beforeRetry(int retryCount, HttpRequestMetaData requestMetaData, Throwable cause) {
+                }
+
+                @Override
+                public void retryDenied(int retryCount, HttpRequestMetaData requestMetaData, Throwable cause) {
+                    throw new IllegalStateException("deliberate failure from retryDenied");
+                }
+            };
+
     @Test
     void requestSucceedsReportsSuccess() throws Exception {
         responses.add(Single.succeeded(response(OK)));
@@ -103,43 +108,38 @@ class RetryingHttpRequesterFilterRetryBudgetTest {
         responses.add(Single.failed(DELIBERATE_EXCEPTION));
         responses.add(Single.succeeded(response(OK)));
         request(newFilter(retryDeliberate(ofImmediate(3))));
-        assertThat(budget.events, contains("newRequest", "attemptFailed(1)", "tryRetry(1)", "onSuccess"));
+        assertThat(budget.events, contains("newRequest", "tryRetry(1)", "onSuccess"));
     }
 
     @Test
-    void nonRetryableFailureReportsAttemptWithoutTryRetry() {
+    void nonRetryableFailureDoesNotAskBudget() {
         responses.add(Single.failed(DELIBERATE_EXCEPTION));
         assertRequestFails(newFilter(retryDeliberate(ofNoRetries())));
-        assertThat(budget.events, contains("newRequest", "attemptFailed(1)", "onFailure"));
+        assertThat(budget.events, contains("newRequest"));
     }
 
     @Test
-    void maxTotalRetriesExhaustedReportsLastAttemptWithoutTryRetry() {
+    void maxTotalRetriesExhaustedDoesNotAskBudget() {
         responses.add(Single.failed(DELIBERATE_EXCEPTION));
         responses.add(Single.failed(DELIBERATE_EXCEPTION));
         assertRequestFails(newFilter(retryDeliberate(ofImmediate(3)).maxTotalRetries(1)));
-        assertThat(budget.events, contains("newRequest", "attemptFailed(1)", "tryRetry(1)",
-                "attemptFailed(2)", "onFailure"));
+        assertThat(budget.events, contains("newRequest", "tryRetry(1)"));
     }
 
     @Test
-    void backOffPolicyRetriesExhaustedReportsLastAttemptWithoutTryRetry() {
+    void backOffPolicyRetriesExhaustedDoesNotAskBudget() {
         responses.add(Single.failed(DELIBERATE_EXCEPTION));
         responses.add(Single.failed(DELIBERATE_EXCEPTION));
         assertRequestFails(newFilter(retryDeliberate(ofImmediate(1))));
-        assertThat(budget.events, contains("newRequest", "attemptFailed(1)", "tryRetry(1)",
-                "attemptFailed(2)", "onFailure"));
+        assertThat(budget.events, contains("newRequest", "tryRetry(1)"));
     }
 
     @Test
     void deniedRetryFailsWithCauseAndCallsRetryDenied() {
         budget.allowRetries = false;
         List<Integer> deniedRetryCounts = new ArrayList<>();
-        IllegalStateException cause = new IllegalStateException("deliberate");
-        responses.add(Single.failed(cause));
-        ExecutionException e = assertRequestFails(newFilter(new Builder()
-                .retryOther((req, t) -> ofImmediate(3))
-                .retryBudget(budget)
+        responses.add(Single.failed(DELIBERATE_EXCEPTION));
+        ExecutionException e = assertRequestFails(newFilter(retryDeliberate(ofImmediate(3))
                 .onRequestRetry(new RetryingHttpRequesterFilter.RetryCallbacks() {
                     @Override
                     public void beforeRetry(int retryCount, HttpRequestMetaData requestMetaData, Throwable cause) {
@@ -150,28 +150,42 @@ class RetryingHttpRequesterFilterRetryBudgetTest {
                         deniedRetryCounts.add(retryCount);
                     }
                 })));
-        assertThat(e.getCause(), is(sameInstance(cause)));
+        assertThat(e.getCause(), is(sameInstance(DELIBERATE_EXCEPTION)));
         assertThat(deniedRetryCounts, contains(1));
         assertThat(attempts.get(), is(1));
-        assertThat(budget.events, contains("newRequest", "attemptFailed(1)", "tryRetry(1)", "onFailure"));
+        assertThat(budget.events, contains("newRequest", "tryRetry(1)"));
     }
 
     @Test
-    void deniedRetryOfReturnedResponseReportsFailure() throws Exception {
+    void retryDeniedThrowingStillFailsWithCause() {
+        budget.allowRetries = false;
+        responses.add(Single.failed(DELIBERATE_EXCEPTION));
+        ExecutionException e = assertRequestFails(newFilter(retryDeliberate(ofImmediate(3))
+                .onRequestRetry(THROWING_RETRY_DENIED)));
+        assertThat(e.getCause(), is(sameInstance(DELIBERATE_EXCEPTION)));
+        assertThat(e.getCause().getSuppressed(), is(emptyArray()));
+    }
+
+    @Test
+    void retryDeniedThrowingStillReturnsOriginalResponse() throws Exception {
         budget.allowRetries = false;
         responses.add(Single.succeeded(response(SERVICE_UNAVAILABLE)));
-        StreamingHttpResponse response = request(newFilter(new Builder()
-                .responseMapper(resp -> SERVICE_UNAVAILABLE.equals(resp.status()) ?
-                        new HttpResponseException("deliberate", resp) : null)
-                .retryResponses((req, t) -> ofImmediate(3), true)
-                .retryBudget(budget)));
+        StreamingHttpResponse response = request(newFilter(retryServiceUnavailable()
+                .onRequestRetry(THROWING_RETRY_DENIED)));
         assertThat(response.status(), is(SERVICE_UNAVAILABLE));
-        assertThat(budget.events, contains("newRequest", "attemptFailed(1)", "tryRetry(1)", "onFailure"));
-        assertThat(budget.failureCause, instanceOf(HttpResponseException.class));
     }
 
     @Test
-    void expectationFailedAfterPayloadBodySentReportsAttemptWithoutTryRetry() {
+    void deniedRetryOfReturnedResponseIsNotSuccess() throws Exception {
+        budget.allowRetries = false;
+        responses.add(Single.succeeded(response(SERVICE_UNAVAILABLE)));
+        StreamingHttpResponse response = request(newFilter(retryServiceUnavailable()));
+        assertThat(response.status(), is(SERVICE_UNAVAILABLE));
+        assertThat(budget.events, contains("newRequest", "tryRetry(1)"));
+    }
+
+    @Test
+    void expectationFailedAfterPayloadBodySentDoesNotAskBudget() {
         consumeRequestBody = true;
         responses.add(Single.succeeded(response(EXPECTATION_FAILED)));
         StreamingHttpRequest request = newGet().payloadBody(Publisher.from(DEFAULT_ALLOCATOR.fromAscii("body")));
@@ -179,70 +193,46 @@ class RetryingHttpRequesterFilterRetryBudgetTest {
         ContextAwareRetryingHttpClientFilter filter = newFilter(new Builder()
                 .retryExpectationFailed(true)
                 .retryBudget(budget));
-        assertThrows(ExecutionException.class, () -> filter.request(request).toFuture().get());
+        ExecutionException e = assertThrows(ExecutionException.class, () -> filter.request(request).toFuture().get());
+        assertThat(e.getCause(), instanceOf(ExpectationFailedException.class));
         assertThat(attempts.get(), is(1));
-        assertThat(budget.events, contains("newRequest", "attemptFailed(1)", "onFailure"));
-    }
-
-    @Test
-    void cancelWhileFailureIsEvaluatedDoesNotReportDeniedRetry() {
-        AtomicInteger deniedRetries = new AtomicInteger();
-        ContextAwareRetryingHttpClientFilter filter = newFilter(retryDeliberate(ofImmediate(3))
-                .onRequestRetry(new RetryingHttpRequesterFilter.RetryCallbacks() {
-                    @Override
-                    public void beforeRetry(int retryCount, HttpRequestMetaData requestMetaData, Throwable cause) {
-                    }
-
-                    @Override
-                    public void retryDenied(int retryCount, HttpRequestMetaData requestMetaData, Throwable cause) {
-                        deniedRetries.incrementAndGet();
-                    }
-                }));
-        responses.add(Single.failed(DELIBERATE_EXCEPTION));
-        TestSingleSubscriber<StreamingHttpResponse> subscriber = new TestSingleSubscriber<>();
-        budget.onAttemptFailed = () -> subscriber.awaitSubscription().cancel();
-        toSource(filter.request(newGet())).subscribe(subscriber);
-        assertThat(deniedRetries.get(), is(0));
-        assertThat(attempts.get(), is(1));
-        assertThat(budget.events, contains("newRequest", "attemptFailed(1)", "onCancel"));
-    }
-
-    @Test
-    void cancelDuringAllowedTryRetryIsReportedAfterItAndDoesNotRetry() {
-        ContextAwareRetryingHttpClientFilter filter = newFilter(retryDeliberate(ofImmediate(3)));
-        responses.add(Single.failed(DELIBERATE_EXCEPTION));
-        TestSingleSubscriber<StreamingHttpResponse> subscriber = new TestSingleSubscriber<>();
-        budget.onTryRetry = () -> subscriber.awaitSubscription().cancel();
-        toSource(filter.request(newGet())).subscribe(subscriber);
-        assertThat(attempts.get(), is(1));
-        assertThat(budget.events, contains("newRequest", "attemptFailed(1)", "tryRetry(1)", "onCancel"));
+        assertThat(budget.events, contains("newRequest"));
     }
 
     @Test
     void tryRetryThrowingDeniesRetry() {
-        RetryBudget throwing = request -> new RequestBudget() {
-            @Override
-            public boolean tryRetry(int attempt, Throwable cause) {
-                throw new IllegalStateException("deliberate");
-            }
-
-            @Override
-            public void onSuccess() {
-            }
-
-            @Override
-            public void onFailure(Throwable cause) {
-            }
-
-            @Override
-            public void onCancel() {
-            }
-        };
+        budget.throwingHook = "tryRetry";
         responses.add(Single.failed(DELIBERATE_EXCEPTION));
-        ExecutionException e = assertRequestFails(newFilter(retryDeliberate(ofImmediate(3))
-                .retryBudget(throwing)));
+        ExecutionException e = assertRequestFails(newFilter(retryDeliberate(ofImmediate(3))));
         assertThat(e.getCause(), is(sameInstance(DELIBERATE_EXCEPTION)));
         assertThat(attempts.get(), is(1));
+    }
+
+    @Test
+    void onSuccessThrowingStillReturnsResponse() throws Exception {
+        budget.throwingHook = "onSuccess";
+        responses.add(Single.succeeded(response(OK)));
+        assertThat(request(newFilter(retryDeliberate(ofImmediate(3)))).status(), is(OK));
+        assertThat(budget.events, contains("newRequest", "onSuccess"));
+    }
+
+    @Test
+    void newRequestThrowingRunsRequestWithoutBudget() throws Exception {
+        responses.add(Single.failed(DELIBERATE_EXCEPTION));
+        responses.add(Single.succeeded(response(OK)));
+        assertThat(request(newFilter(retryDeliberate(ofImmediate(3)).retryBudget(request -> {
+            throw new IllegalStateException("deliberate");
+        }))).status(), is(OK));
+        assertThat(attempts.get(), is(2));
+    }
+
+    @Test
+    void newRequestReturningNullRunsRequestWithoutBudget() throws Exception {
+        responses.add(Single.failed(DELIBERATE_EXCEPTION));
+        responses.add(Single.succeeded(response(OK)));
+        assertThat(request(newFilter(retryDeliberate(ofImmediate(3)).retryBudget(request -> null))).status(),
+                is(OK));
+        assertThat(attempts.get(), is(2));
     }
 
     @Test
@@ -257,7 +247,7 @@ class RetryingHttpRequesterFilterRetryBudgetTest {
         responses.add(Single.failed(DELIBERATE_EXCEPTION));
         responses.add(Single.succeeded(response(OK)));
         request(filter);
-        assertThat(budget.events, contains("newRequest", "attemptFailed(1)", "tryRetry(1)", "onSuccess"));
+        assertThat(budget.events, contains("newRequest", "tryRetry(1)", "onSuccess"));
     }
 
     @Test
@@ -268,60 +258,6 @@ class RetryingHttpRequesterFilterRetryBudgetTest {
         single.toFuture().get();
         single.toFuture().get();
         assertThat(budget.events, contains("newRequest", "onSuccess", "newRequest", "onSuccess"));
-    }
-
-    @Test
-    void cancelDuringBackoffReportsCancelAndReleasesRetry() {
-        TestExecutor executor = new TestExecutor();
-        ConcurrencyRetryBudget concurrency = new ConcurrencyRetryBudget(0, 1);
-        ContextAwareRetryingHttpClientFilter filter = newFilter(
-                retryDeliberate(ofConstantBackoffDeltaJitter(ofSeconds(1), ZERO, 3)).retryBudget(concurrency),
-                executor);
-        responses.add(Single.failed(DELIBERATE_EXCEPTION));
-        TestSingleSubscriber<StreamingHttpResponse> subscriber = new TestSingleSubscriber<>();
-        toSource(filter.request(newGet())).subscribe(subscriber);
-        assertThat(concurrency.activeRetries.get(), is(1));
-
-        subscriber.awaitSubscription().cancel();
-        assertThat(concurrency.activeRetries.get(), is(0));
-        assertThat(concurrency.activeRequests.get(), is(0));
-        executor.advanceTimeBy(1, SECONDS);
-        assertThat(attempts.get(), is(1));
-    }
-
-    @Test
-    void concurrencyBudgetDeniesRetryBeyondLimitUntilRetryCompletes() throws Exception {
-        TestExecutor executor = new TestExecutor();
-        ConcurrencyRetryBudget concurrency = new ConcurrencyRetryBudget(0, 1);
-        ContextAwareRetryingHttpClientFilter filter = newFilter(
-                retryDeliberate(ofConstantBackoffDeltaJitter(ofSeconds(1), ZERO, 3)).retryBudget(concurrency),
-                executor);
-        responses.add(Single.failed(DELIBERATE_EXCEPTION));
-        TestSingleSubscriber<StreamingHttpResponse> retried = new TestSingleSubscriber<>();
-        toSource(filter.request(newGet())).subscribe(retried);
-
-        responses.add(Single.failed(DELIBERATE_EXCEPTION));
-        TestSingleSubscriber<StreamingHttpResponse> denied = new TestSingleSubscriber<>();
-        toSource(filter.request(newGet())).subscribe(denied);
-        assertThat(denied.awaitOnError(), is(sameInstance(DELIBERATE_EXCEPTION)));
-
-        responses.add(Single.succeeded(response(OK)));
-        executor.advanceTimeBy(1, SECONDS);
-        assertThat(retried.awaitOnSuccess().status(), is(OK));
-        assertThat(concurrency.activeRetries.get(), is(0));
-        assertThat(concurrency.activeRequests.get(), is(0));
-    }
-
-    @Test
-    void concurrencyBudgetReleasesRetryWhenRetriedAttemptFails() {
-        ConcurrencyRetryBudget concurrency = new ConcurrencyRetryBudget(0, 1);
-        responses.add(Single.failed(DELIBERATE_EXCEPTION));
-        responses.add(Single.failed(DELIBERATE_EXCEPTION));
-        responses.add(Single.failed(DELIBERATE_EXCEPTION));
-        assertRequestFails(newFilter(retryDeliberate(ofImmediate(2)).retryBudget(concurrency)));
-        assertThat(attempts.get(), is(3));
-        assertThat(concurrency.activeRetries.get(), is(0));
-        assertThat(concurrency.activeRequests.get(), is(0));
     }
 
     @Test
@@ -375,6 +311,14 @@ class RetryingHttpRequesterFilterRetryBudgetTest {
                 .retryResponses((req, t) -> ofImmediate(3));
     }
 
+    private Builder retryServiceUnavailable() {
+        return new Builder()
+                .responseMapper(resp -> SERVICE_UNAVAILABLE.equals(resp.status()) ?
+                        new HttpResponseException("deliberate", resp) : null)
+                .retryResponses((req, t) -> ofImmediate(3), true)
+                .retryBudget(budget);
+    }
+
     private Builder retryDeliberate(BackOffPolicy policy) {
         return new Builder()
                 .retryOther((req, t) -> t == DELIBERATE_EXCEPTION ? policy : ofNoRetries())
@@ -383,10 +327,6 @@ class RetryingHttpRequesterFilterRetryBudgetTest {
 
     private ContextAwareRetryingHttpClientFilter newFilter(Builder builder) {
         return newFilter(builder.build(), immediate());
-    }
-
-    private ContextAwareRetryingHttpClientFilter newFilter(Builder builder, Executor executor) {
-        return newFilter(builder.build(), executor);
     }
 
     private ContextAwareRetryingHttpClientFilter newFilter(RetryingHttpRequesterFilter filter, Executor executor) {
@@ -426,122 +366,31 @@ class RetryingHttpRequesterFilterRetryBudgetTest {
         final Queue<String> events = new ConcurrentLinkedQueue<>();
         volatile boolean allowRetries = true;
         @Nullable
-        volatile Throwable failureCause;
-        @Nullable
-        volatile Runnable onAttemptFailed;
-        @Nullable
-        volatile Runnable onTryRetry;
+        volatile String throwingHook;
 
         @Override
         public RequestBudget newRequest(HttpRequestMetaData requestMetaData) {
             events.add("newRequest");
             return new RequestBudget() {
                 @Override
-                public void attemptFailed(int attempt, Throwable cause) {
-                    events.add("attemptFailed(" + attempt + ")");
-                    Runnable hook = onAttemptFailed;
-                    if (hook != null) {
-                        hook.run();
-                    }
-                }
-
-                @Override
                 public boolean tryRetry(int attempt, Throwable cause) {
                     events.add("tryRetry(" + attempt + ")");
-                    Runnable hook = onTryRetry;
-                    if (hook != null) {
-                        hook.run();
-                    }
+                    throwIfThrowingHook("tryRetry");
                     return allowRetries;
                 }
 
                 @Override
                 public void onSuccess() {
                     events.add("onSuccess");
-                }
-
-                @Override
-                public void onFailure(Throwable cause) {
-                    failureCause = cause;
-                    events.add("onFailure");
-                }
-
-                @Override
-                public void onCancel() {
-                    events.add("onCancel");
+                    throwIfThrowingHook("onSuccess");
                 }
             };
         }
-    }
 
-    /**
-     * Active retries are limited to a fraction of active requests, but never below a minimum.
-     * A granted retry stays active until the retried attempt fails or the request ends.
-     */
-    private static final class ConcurrencyRetryBudget implements RetryBudget {
-        final AtomicInteger activeRequests = new AtomicInteger();
-        final AtomicInteger activeRetries = new AtomicInteger();
-        private final double budgetFraction;
-        private final int minRetryConcurrency;
-
-        ConcurrencyRetryBudget(double budgetFraction, int minRetryConcurrency) {
-            this.budgetFraction = budgetFraction;
-            this.minRetryConcurrency = minRetryConcurrency;
-        }
-
-        @Override
-        public RequestBudget newRequest(HttpRequestMetaData requestMetaData) {
-            activeRequests.incrementAndGet();
-            return new RequestBudget() {
-                private boolean holdsRetry;
-
-                @Override
-                public void attemptFailed(int attempt, Throwable cause) {
-                    releaseRetry();
-                }
-
-                @Override
-                public boolean tryRetry(int attempt, Throwable cause) {
-                    int limit = Math.max(minRetryConcurrency, (int) (budgetFraction * activeRequests.get()));
-                    for (;;) {
-                        int current = activeRetries.get();
-                        if (current >= limit) {
-                            return false;
-                        }
-                        if (activeRetries.compareAndSet(current, current + 1)) {
-                            holdsRetry = true;
-                            return true;
-                        }
-                    }
-                }
-
-                @Override
-                public void onSuccess() {
-                    end();
-                }
-
-                @Override
-                public void onFailure(Throwable cause) {
-                    end();
-                }
-
-                @Override
-                public void onCancel() {
-                    end();
-                }
-
-                private void end() {
-                    releaseRetry();
-                    activeRequests.decrementAndGet();
-                }
-
-                private void releaseRetry() {
-                    if (holdsRetry) {
-                        holdsRetry = false;
-                        activeRetries.decrementAndGet();
-                    }
-                }
-            };
+        private void throwIfThrowingHook(String hook) {
+            if (hook.equals(throwingHook)) {
+                throw new IllegalStateException("deliberate failure from " + hook);
+            }
         }
     }
 }

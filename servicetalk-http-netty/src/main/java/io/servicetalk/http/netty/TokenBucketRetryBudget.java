@@ -61,6 +61,9 @@ final class TokenBucketRetryBudget implements RetryBudget {
     private void release(final int amount) {
         for (;;) {
             final int current = tokens;
+            if (current >= capacity) {
+                return;
+            }
             final int next = (int) Math.min((long) current + amount, capacity);
             if (tokensUpdater.compareAndSet(this, current, next)) {
                 return;
@@ -96,15 +99,6 @@ final class TokenBucketRetryBudget implements RetryBudget {
             // A request that was never retried still adds a token, so a bucket drained by retries refills from
             // successful traffic.
             release(Math.max(lastAcquired, 1));
-        }
-
-        // A request that fails or is cancelled keeps the tokens its retries took.
-        @Override
-        public void onFailure(final Throwable cause) {
-        }
-
-        @Override
-        public void onCancel() {
         }
     }
 }
