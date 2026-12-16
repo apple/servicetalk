@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018-2021, 2024 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -59,11 +59,11 @@ final class ServiceTalkBufferAllocator extends AbstractByteBufAllocator implemen
     @Override
     protected ByteBuf newDirectBuffer(int initialCapacity, int maxCapacity) {
         if (noZeroing) {
-            return new UnreleasableUnsafeNoZeroingDirectByteBuf(this, initialCapacity, maxCapacity);
+            return UnreleasableUnsafeNoZeroingDirectByteBuf.newNoZeroingInstance(this, initialCapacity, maxCapacity);
         }
         return io.netty.util.internal.PlatformDependent.hasUnsafe() ?
-                new UnreleasableUnsafeDirectByteBuf(this, initialCapacity, maxCapacity) :
-                new UnreleasableDirectByteBuf(this, initialCapacity, maxCapacity);
+                UnreleasableUnsafeDirectByteBuf.newInstance(this, initialCapacity, maxCapacity) :
+                UnreleasableDirectByteBuf.newInstance(this, initialCapacity, maxCapacity);
     }
 
     @Override
@@ -175,9 +175,9 @@ final class ServiceTalkBufferAllocator extends AbstractByteBufAllocator implemen
         } else if (buffer.isReadOnly()) {
             buf = new NettyBuffer<>(new UnreleasableReadOnlyByteBufferBuf(this, buffer));
         } else if (buffer.isDirect() && io.netty.util.internal.PlatformDependent.hasUnsafe()) {
-            buf = new NettyBuffer<>(new UnreleasableUnsafeDirectByteBuf(this, buffer, buffer.remaining()));
+            buf = new NettyBuffer<>(UnreleasableUnsafeDirectByteBuf.newInstance(this, buffer, buffer.remaining()));
         } else {
-            buf = new NettyBuffer<>(new UnreleasableDirectByteBuf(this, buffer, buffer.remaining()));
+            buf = new NettyBuffer<>(UnreleasableDirectByteBuf.newInstance(this, buffer, buffer.remaining()));
         }
         return buffer.isReadOnly() ? buf.asReadOnly() : buf;
     }

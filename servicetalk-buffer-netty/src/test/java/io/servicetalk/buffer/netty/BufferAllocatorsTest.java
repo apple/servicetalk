@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018-2021, 2024 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,9 @@ import io.servicetalk.buffer.api.BufferAllocator;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.CompositeByteBuf;
+import io.netty.util.internal.PlatformDependent;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -39,6 +42,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -239,6 +243,150 @@ class BufferAllocatorsTest {
     @MethodSource("allocators")
     void testFromSequenceHeap(BufferAllocator allocator) {
         assertBuffer(allocator.fromSequence("test", StandardCharsets.US_ASCII, false), false);
+    }
+
+    @ParameterizedTest(name = TEST_NAME_FORMAT)
+    @MethodSource("allocators")
+    void directBufferDoesNotIncrementNettyDirectMemoryCounter(BufferAllocator allocator) {
+        long before = PlatformDependent.usedDirectMemory();
+        Buffer buffer = allocator.newBuffer(16 * 1024, true);
+        assertBuffer(buffer, true);
+        assertThat(buffer.readableBytes(), is(0));
+        assertThat(buffer.capacity(), is(16 * 1024));
+        assertThat(PlatformDependent.usedDirectMemory(), is(before));
+
+        // Growing and shrinking capacity multiple times must not increment Netty's direct memory counter.
+        buffer.writeInt(42);
+        buffer.ensureWritable(32 * 1024);
+        assertThat(buffer.readInt(), is(42));
+        assertThat(PlatformDependent.usedDirectMemory(), is(before));
+
+        ByteBuf byteBuf = BufferUtils.toByteBuf(buffer);
+        byteBuf.capacity(8 * 1024);
+        assertThat(byteBuf.capacity(), is(8 * 1024));
+        assertThat(PlatformDependent.usedDirectMemory(), is(before));
+
+        byteBuf.capacity(24 * 1024);
+        assertThat(byteBuf.capacity(), is(24 * 1024));
+        assertThat(PlatformDependent.usedDirectMemory(), is(before));
+
+        // Encoding and copying direct buffers must also not increment Netty's direct memory counter.
+        Buffer utf8 = allocator.fromUtf8("hello", true);
+        assertBuffer(utf8, true);
+        Buffer utf16 = allocator.fromSequence("hello", StandardCharsets.UTF_16, true);
+        assertBuffer(utf16, true);
+        assertBuffer(buffer.copy(), true);
+        assertThat(PlatformDependent.usedDirectMemory(), is(before));
+
+        // Wrapping a direct ByteBuffer with non-zero position, limit < capacity, and LITTLE_ENDIAN order, then
+        // shrinking capacity must preserve content and not increment Netty's direct memory counter.
+        ByteBuffer raw = ByteBuffer.allocateDirect(64).order(ByteOrder.LITTLE_ENDIAN);
+        raw.putInt(0x11223344);
+        raw.putInt(0x55667788);
+        raw.position(4).limit(16);
+        Buffer wrapped = allocator.wrap(raw);
+        assertBuffer(wrapped, true);
+        assertThat(wrapped.readableBytes(), is(12));
+        BufferUtils.toByteBuf(wrapped).capacity(4);
+        assertThat(wrapped.capacity(), is(4));
+        assertThat(wrapped.readIntLE(), is(0x55667788));
+        assertThat(PlatformDependent.usedDirectMemory(), is(before));
+
+        // Consolidating a direct CompositeByteBuf must also not increment Netty's direct memory counter.
+        CompositeByteBuf composite = ((ByteBufAllocator) allocator).compositeDirectBuffer()
+                .addComponents(true,
+                        BufferUtils.toByteBuf(allocator.fromAscii("hello-", true)),
+                        BufferUtils.toByteBuf(allocator.fromAscii("world", true)))
+                .consolidate();
+        assertThat(composite.isDirect(), is(true));
+        assertByteBufIsUnreleasable(composite);
+        assertThat(PlatformDependent.usedDirectMemory(), is(before));
+    }
+
+    @Test
+    void unreleasableDirectByteBufVariantsDoNotIncrementNettyDirectMemoryCounter() {
+        ByteBufAllocator alloc = (ByteBufAllocator) PREFER_DIRECT_ALLOCATOR;
+        long before = PlatformDependent.usedDirectMemory();
+
+        assertDirectByteBufVariant(UnreleasableDirectByteBuf.newInstance(alloc, 4096, 16_384), 123, before);
+        assertDirectByteBufVariant(UnreleasableDirectByteBuf.newInstance(alloc, 0, 16_384), 124, before);
+        assertZeroCapacityVariant(UnreleasableDirectByteBuf.newInstance(alloc, 0, 0), before);
+
+        assertThrows(IllegalArgumentException.class, () -> UnreleasableDirectByteBuf.newInstance(alloc, -1, 32));
+        assertThrows(IllegalArgumentException.class, () -> UnreleasableDirectByteBuf.newInstance(alloc, 16, -1));
+        assertThrows(IllegalArgumentException.class, () -> UnreleasableDirectByteBuf.newInstance(alloc, 64, 32));
+
+        if (PlatformDependent.hasUnsafe()) {
+            assertDirectByteBufVariant(UnreleasableUnsafeDirectByteBuf.newInstance(alloc, 4096, 16_384), 456, before);
+            assertDirectByteBufVariant(UnreleasableUnsafeDirectByteBuf.newInstance(alloc, 0, 16_384), 457, before);
+            assertZeroCapacityVariant(UnreleasableUnsafeDirectByteBuf.newInstance(alloc, 0, 0), before);
+
+            assertThrows(IllegalArgumentException.class,
+                    () -> UnreleasableUnsafeDirectByteBuf.newInstance(alloc, -1, 32));
+            assertThrows(IllegalArgumentException.class,
+                    () -> UnreleasableUnsafeDirectByteBuf.newInstance(alloc, 64, 32));
+        }
+
+        if (io.servicetalk.utils.internal.PlatformDependent.useDirectBufferWithoutZeroing()) {
+            assertDirectByteBufVariant(
+                    UnreleasableUnsafeNoZeroingDirectByteBuf.newNoZeroingInstance(alloc, 4096, 16_384), 789, before);
+            assertDirectByteBufVariant(
+                    UnreleasableUnsafeNoZeroingDirectByteBuf.newNoZeroingInstance(alloc, 0, 16_384), 790, before);
+            assertZeroCapacityVariant(
+                    UnreleasableUnsafeNoZeroingDirectByteBuf.newNoZeroingInstance(alloc, 0, 0), before);
+
+            assertThrows(IllegalArgumentException.class,
+                    () -> UnreleasableUnsafeNoZeroingDirectByteBuf.newNoZeroingInstance(alloc, -1, 32));
+            assertThrows(IllegalArgumentException.class,
+                    () -> UnreleasableUnsafeNoZeroingDirectByteBuf.newNoZeroingInstance(alloc, 64, 32));
+        }
+
+        assertThat(PlatformDependent.usedDirectMemory(), is(before));
+    }
+
+    private static void assertZeroCapacityVariant(ByteBuf buf, long expectedUsedDirectMemory) {
+        assertByteBufIsUnreleasable(buf);
+        assertThat(buf.isDirect(), is(true));
+        assertThat(buf.capacity(), is(0));
+        assertThat(buf.maxCapacity(), is(0));
+        assertThat(buf.readerIndex(), is(0));
+        assertThat(buf.writerIndex(), is(0));
+        assertThat(PlatformDependent.usedDirectMemory(), is(expectedUsedDirectMemory));
+    }
+
+    private static void assertDirectByteBufVariant(ByteBuf buf, int marker, long expectedUsedDirectMemory) {
+        int initialCapacity = buf.capacity();
+        boolean initialHasMemoryAddress = buf.hasMemoryAddress();
+        assertByteBufIsUnreleasable(buf);
+        assertThat(buf.isDirect(), is(true));
+        assertThat(buf.readerIndex(), is(0));
+        assertThat(buf.writerIndex(), is(0));
+        if (initialHasMemoryAddress) {
+            assertThat(buf.memoryAddress(), is(not(0L)));
+        }
+        assertThat(PlatformDependent.usedDirectMemory(), is(expectedUsedDirectMemory));
+
+        buf.writeInt(marker);
+        buf.capacity(Math.max(8192, initialCapacity * 2));
+        assertThat(buf.readInt(), is(marker));
+        assertThat(buf.hasMemoryAddress(), is(initialHasMemoryAddress));
+        if (initialHasMemoryAddress) {
+            assertThat(buf.memoryAddress(), is(not(0L)));
+        }
+        assertThat(PlatformDependent.usedDirectMemory(), is(expectedUsedDirectMemory));
+
+        buf.capacity(1024);
+        assertThat(buf.capacity(), is(1024));
+        assertThat(buf.hasMemoryAddress(), is(initialHasMemoryAddress));
+        if (initialHasMemoryAddress) {
+            assertThat(buf.memoryAddress(), is(not(0L)));
+        }
+        assertThat(PlatformDependent.usedDirectMemory(), is(expectedUsedDirectMemory));
+
+        buf.capacity(0);
+        assertThat(buf.capacity(), is(0));
+        assertThat(buf.hasMemoryAddress(), is(initialHasMemoryAddress));
+        assertThat(PlatformDependent.usedDirectMemory(), is(expectedUsedDirectMemory));
     }
 
     private void assertBuffer(BufferAllocator allocator, Buffer buffer) {
