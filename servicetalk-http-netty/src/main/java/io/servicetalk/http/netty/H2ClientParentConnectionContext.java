@@ -341,10 +341,12 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                     }
 
                     final Runnable onCloseRunnable = ownedRunnable;
-                    if (promise.isDone()) {
+                    if (promise.isDone() && parentContext.nettyChannel().eventLoop().inEventLoop()) {
                         childChannelActive(promise, subscriber, sequentialCancellable, request, observer,
                                 allowDropTrailersReadFromTransport, onCloseRunnable, payloadSizeLimiter);
                     } else {
+                        // Off the event loop the response read subscribes asynchronously, so a reset that arrives
+                        // first would surface as a ClosedChannelException instead of the reset.
                         promise.addListener((FutureListener<Http2StreamChannel>) future -> childChannelActive(
                                 future, subscriber, sequentialCancellable, request, observer,
                                 allowDropTrailersReadFromTransport, onCloseRunnable, payloadSizeLimiter));
