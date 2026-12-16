@@ -15,29 +15,54 @@
  */
 package io.servicetalk.tcp.netty.internal;
 
+import io.servicetalk.transport.api.TransportObserver;
 import io.servicetalk.transport.netty.internal.ChannelSet;
 
 import io.netty.channel.Channel;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.net.InetSocketAddress;
 
 import static io.servicetalk.concurrent.api.Executors.immediate;
 import static io.servicetalk.tcp.netty.internal.TcpServerBinder.acceptHandler;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.sameInstance;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 class TcpServerBinderTest {
 
-    private final EmbeddedChannel server = new EmbeddedChannel(acceptHandler(new ChannelSet(immediate())));
+    private final TransportObserver observer = mock(TransportObserver.class);
+    private final EmbeddedChannel server = new EmbeddedChannel(acceptHandler(new ChannelSet(immediate()), observer));
 
-    @Test
-    void closesInactiveConnectionBeforeRegistration() {
-        NioSocketChannel child = new NioSocketChannel();
+    @ParameterizedTest(name = "{displayName} [{index}] {arguments}")
+    @ValueSource(booleans = {true, false})
+    void reportsAndDiscardsInactiveConnection(boolean addressesKnown) {
+        InetSocketAddress local = addressesKnown ? new InetSocketAddress(8080) : null;
+        InetSocketAddress remote = addressesKnown ? new InetSocketAddress(12_345) : null;
+        NioSocketChannel child = new NioSocketChannel() {
+            @Override
+            public InetSocketAddress localAddress() {
+                return local;
+            }
+
+            @Override
+            public InetSocketAddress remoteAddress() {
+                return remote;
+            }
+        };
         try {
             assertThat(server.writeInbound(child), is(false));
             assertThat(child.isOpen(), is(false));
+            verify(observer).onInactiveConnectionAccepted(local, remote);
+            verifyNoMoreInteractions(observer);
         } finally {
             if (child.isOpen()) {
                 child.unsafe().closeForcibly();
@@ -52,6 +77,7 @@ class TcpServerBinderTest {
         try {
             assertThat(server.writeInbound(child), is(true));
             assertThat(server.<Channel>readInbound(), is(sameInstance(child)));
+            verifyNoInteractions(observer);
         } finally {
             child.finishAndReleaseAll();
             server.finishAndReleaseAll();

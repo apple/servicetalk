@@ -27,6 +27,7 @@ import io.servicetalk.transport.api.ExecutionContext;
 import io.servicetalk.transport.api.IoThreadFactory;
 import io.servicetalk.transport.api.LateConnectionAcceptor;
 import io.servicetalk.transport.api.ServerContext;
+import io.servicetalk.transport.api.TransportObserver;
 import io.servicetalk.transport.netty.internal.BuilderUtils;
 import io.servicetalk.transport.netty.internal.ChannelSet;
 import io.servicetalk.transport.netty.internal.EventLoopAwareNettyIoExecutor;
@@ -136,7 +137,7 @@ public final class TcpServerBinder {
 
         ChannelSet channelSet = new ChannelSet(
                 executionContext.executionStrategy().isCloseOffloaded() ? executionContext.executor() : immediate());
-        bs.handler(acceptHandler(channelSet));
+        bs.handler(acceptHandler(channelSet, config.transportObserver()));
         bs.childHandler(new io.netty.channel.ChannelInitializer<Channel>() {
             @Override
             protected void initChannel(final Channel channel) {
@@ -189,7 +190,7 @@ public final class TcpServerBinder {
         };
     }
 
-    static ChannelInboundHandlerAdapter acceptHandler(final ChannelSet channelSet) {
+    static ChannelInboundHandlerAdapter acceptHandler(final ChannelSet channelSet, final TransportObserver observer) {
         return new ChannelInboundHandlerAdapter() {
             @Override
             public void channelRead(final ChannelHandlerContext ctx, final Object msg) {
@@ -205,8 +206,13 @@ public final class TcpServerBinder {
                 if (msg instanceof Channel) {
                     final Channel channel = (Channel) msg;
                     if (!channel.isActive()) {
-                        // The child has no event loop until ServerBootstrap registers it, so close() would fail.
-                        channel.unsafe().closeForcibly();
+                        try {
+                            observer.onInactiveConnectionAccepted(fromNettyAddress(channel.localAddress()),
+                                    fromNettyAddress(channel.remoteAddress()));
+                        } finally {
+                            // The child has no event loop until ServerBootstrap registers it, so close() would fail.
+                            channel.unsafe().closeForcibly();
+                        }
                         LOGGER.debug("Channel ({}) is accepted, but was already inactive", msg);
                         return;
                     } else if (!channelSet.addIfAbsent(channel)) {

@@ -1,5 +1,5 @@
 /*
- * Copyright © 2020 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2020-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -52,4 +52,14 @@ public interface TransportObserver {
      * @return a new {@link ConnectionObserver} that provides visibility into events associated with a new connection
      */
     ConnectionObserver onNewConnection(@Nullable Object localAddress, Object remoteAddress);
+
+    /**
+     * Called when a server accepts a connection that is already inactive. The server discards the connection
+     * without calling {@link #onNewConnection(Object, Object)}.
+     *
+     * @param localAddress the local address, if known
+     * @param remoteAddress the remote address, if known
+     */
+    default void onInactiveConnectionAccepted(@Nullable Object localAddress, @Nullable Object remoteAddress) {
+    }
 }
