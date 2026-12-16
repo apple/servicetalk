@@ -27,11 +27,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.lang.management.BufferPoolMXBean;
+import java.lang.management.ManagementFactory;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
+import javax.annotation.Nullable;
 
 import static io.servicetalk.buffer.netty.BufferAllocators.DEFAULT_ALLOCATOR;
 import static io.servicetalk.buffer.netty.BufferAllocators.PREFER_DIRECT_ALLOCATOR;
@@ -42,11 +45,13 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
@@ -279,7 +284,7 @@ class BufferAllocatorsTest {
         assertThat(PlatformDependent.usedDirectMemory(), is(before));
 
         // Wrapping a direct ByteBuffer with non-zero position, limit < capacity, and LITTLE_ENDIAN order, then
-        // shrinking capacity must preserve content and not increment Netty's direct memory counter.
+        // shrinking capacity must preserve content, keep the caller's ByteBuffer intact, and preserve addressability.
         ByteBuffer raw = ByteBuffer.allocateDirect(64).order(ByteOrder.LITTLE_ENDIAN);
         raw.putInt(0x11223344);
         raw.putInt(0x55667788);
@@ -287,9 +292,33 @@ class BufferAllocatorsTest {
         Buffer wrapped = allocator.wrap(raw);
         assertBuffer(wrapped, true);
         assertThat(wrapped.readableBytes(), is(12));
-        BufferUtils.toByteBuf(wrapped).capacity(4);
+        ByteBuf wrappedByteBuf = BufferUtils.toByteBuf(wrapped);
+        boolean wrappedInitialHasAddress = wrappedByteBuf.hasMemoryAddress();
+        if (wrappedInitialHasAddress) {
+            long wrappedAddrBeforePosMutation = wrappedByteBuf.memoryAddress();
+            assertThat(wrappedAddrBeforePosMutation, is(not(0L)));
+            // Mutating caller's position after wrap() must not shift the wrapped ByteBuf's memoryAddress().
+            raw.position(12);
+            assertThat(wrappedByteBuf.memoryAddress(), is(wrappedAddrBeforePosMutation));
+        }
+        wrappedByteBuf.capacity(4);
         assertThat(wrapped.capacity(), is(4));
+        assertThat(wrappedByteBuf.hasMemoryAddress(), is(wrappedInitialHasAddress));
         assertThat(wrapped.readIntLE(), is(0x55667788));
+        // Caller's ByteBuffer must remain valid and readable after resizing the wrapper.
+        assertThat(raw.getInt(0), is(0x11223344));
+        assertThat(raw.getInt(4), is(0x55667788));
+        assertThat(PlatformDependent.usedDirectMemory(), is(before));
+
+        // Verify public allocator direct buffer has consistent hasMemoryAddress() across resize (Netty 4.2.11+ & JDK25)
+        Buffer publicDirect = allocator.newBuffer(4096, true);
+        ByteBuf publicDirectBuf = BufferUtils.toByteBuf(publicDirect);
+        boolean publicInitialHasAddress = publicDirectBuf.hasMemoryAddress();
+        publicDirectBuf.capacity(8192);
+        assertThat(publicDirectBuf.hasMemoryAddress(), is(publicInitialHasAddress));
+        if (publicInitialHasAddress) {
+            assertThat(publicDirectBuf.memoryAddress(), is(not(0L)));
+        }
         assertThat(PlatformDependent.usedDirectMemory(), is(before));
 
         // Consolidating a direct CompositeByteBuf must also not increment Netty's direct memory counter.
@@ -311,6 +340,32 @@ class BufferAllocatorsTest {
         assertDirectByteBufVariant(UnreleasableDirectByteBuf.newInstance(alloc, 4096, 16_384), 123, before);
         assertDirectByteBufVariant(UnreleasableDirectByteBuf.newInstance(alloc, 0, 16_384), 124, before);
         assertZeroCapacityVariant(UnreleasableDirectByteBuf.newInstance(alloc, 0, 0), before);
+
+        // Explicitly cover UnreleasableDirectByteBuf's wrap(ByteBuffer) path even when PlatformDependent.hasUnsafe()
+        // is true (where ServiceTalkBufferAllocator.wrap() routes to UnreleasableUnsafeDirectByteBuf).
+        ByteBuffer rawDirect = ByteBuffer.allocateDirect(64).order(ByteOrder.LITTLE_ENDIAN);
+        rawDirect.putInt(0x11223344);
+        rawDirect.putInt(0x55667788);
+        rawDirect.position(4).limit(16);
+        ByteBuf wrappedDirect = UnreleasableDirectByteBuf.newInstance(alloc, rawDirect, rawDirect.remaining());
+        assertByteBufIsUnreleasable(wrappedDirect);
+        boolean wrappedDirectInitialHasAddress = wrappedDirect.hasMemoryAddress();
+        if (wrappedDirectInitialHasAddress) {
+            long addrBeforePosMutation = wrappedDirect.memoryAddress();
+            assertThat(addrBeforePosMutation, is(not(0L)));
+            rawDirect.position(12);
+            assertThat(wrappedDirect.memoryAddress(), is(addrBeforePosMutation));
+        }
+        wrappedDirect.capacity(4);
+        assertThat(wrappedDirect.capacity(), is(4));
+        assertThat(wrappedDirect.hasMemoryAddress(), is(wrappedDirectInitialHasAddress));
+        if (wrappedDirectInitialHasAddress) {
+            assertThat(wrappedDirect.memoryAddress(), is(not(0L)));
+        }
+        assertThat(wrappedDirect.readIntLE(), is(0x55667788));
+        assertThat(rawDirect.getInt(0), is(0x11223344));
+        assertThat(rawDirect.getInt(4), is(0x55667788));
+        assertThat(PlatformDependent.usedDirectMemory(), is(before));
 
         assertThrows(IllegalArgumentException.class, () -> UnreleasableDirectByteBuf.newInstance(alloc, -1, 32));
         assertThrows(IllegalArgumentException.class, () -> UnreleasableDirectByteBuf.newInstance(alloc, 16, -1));
@@ -344,6 +399,85 @@ class BufferAllocatorsTest {
         assertThat(PlatformDependent.usedDirectMemory(), is(before));
     }
 
+    @Test
+    void directBufferResizeReclaimsIntermediateBuffers() {
+        assumeTrue(UnreleasableDirectByteBuf.CAN_FREE_DIRECT_BUFFER,
+                "Platform does not support eager direct ByteBuffer freeing");
+        BufferPoolMXBean directPool = findDirectBufferPool();
+        assumeTrue(directPool != null, "JVM does not expose direct BufferPoolMXBean");
+        ByteBufAllocator alloc = (ByteBufAllocator) PREFER_DIRECT_ALLOCATOR;
+        long nettyBefore = PlatformDependent.usedDirectMemory();
+
+        assertResizeReclaimsIntermediateMemory(directPool,
+                BufferUtils.toByteBuf(DEFAULT_ALLOCATOR.newBuffer(64 * 1024, true)));
+        assertResizeReclaimsIntermediateMemory(directPool,
+                UnreleasableDirectByteBuf.newInstance(alloc, 64 * 1024, Integer.MAX_VALUE));
+        if (PlatformDependent.hasUnsafe()) {
+            assertResizeReclaimsIntermediateMemory(directPool,
+                    UnreleasableUnsafeDirectByteBuf.newInstance(alloc, 64 * 1024, Integer.MAX_VALUE));
+        }
+        if (io.servicetalk.utils.internal.PlatformDependent.useDirectBufferWithoutZeroing()) {
+            assertResizeReclaimsIntermediateMemory(directPool,
+                    UnreleasableUnsafeNoZeroingDirectByteBuf.newNoZeroingInstance(alloc, 64 * 1024,
+                            Integer.MAX_VALUE));
+        }
+
+        // Also verify the initial allocated buffer itself is freed on the first resize (4 MiB -> 8 MiB).
+        assertInitialBufferReclaimedOnFirstResize(directPool,
+                UnreleasableDirectByteBuf.newInstance(alloc, 4 * 1024 * 1024, 16 * 1024 * 1024));
+        if (PlatformDependent.hasUnsafe()) {
+            assertInitialBufferReclaimedOnFirstResize(directPool,
+                    UnreleasableUnsafeDirectByteBuf.newInstance(alloc, 4 * 1024 * 1024, 16 * 1024 * 1024));
+        }
+        if (io.servicetalk.utils.internal.PlatformDependent.useDirectBufferWithoutZeroing()) {
+            assertInitialBufferReclaimedOnFirstResize(directPool,
+                    UnreleasableUnsafeNoZeroingDirectByteBuf.newNoZeroingInstance(alloc, 4 * 1024 * 1024,
+                            16 * 1024 * 1024));
+        }
+
+        assertThat(PlatformDependent.usedDirectMemory(), is(nettyBefore));
+    }
+
+    private static void assertResizeReclaimsIntermediateMemory(BufferPoolMXBean directPool, ByteBuf buf) {
+        try {
+            byte[] chunk = new byte[64 * 1024];
+            long before = directPool.getMemoryUsed();
+            // 80 * 64 KiB = 5 MiB written -> resizes 64K -> 128K -> ... -> 4M -> 8M (~8 MiB abandoned + 8 MiB live).
+            for (int i = 0; i < 80; ++i) {
+                buf.writeBytes(chunk);
+            }
+            long delta = directPool.getMemoryUsed() - before;
+            assertThat(buf.capacity(), is(8 * 1024 * 1024));
+            // If intermediate buffers were not freed eagerly, delta would be ~16 MiB (8 MiB live + ~8 MiB abandoned).
+            assertThat(delta, is(lessThan(11L * 1024 * 1024)));
+        } finally {
+            // Free final 8 MiB buffer so subsequent variants don't accumulate test memory pressure.
+            buf.capacity(0);
+        }
+    }
+
+    private static void assertInitialBufferReclaimedOnFirstResize(BufferPoolMXBean directPool, ByteBuf buf) {
+        try {
+            long before = directPool.getMemoryUsed();
+            // Initial 4 MiB is already included in `before`; resizing to 8 MiB should add net +4 MiB, not +8 MiB.
+            buf.capacity(8 * 1024 * 1024);
+            long delta = directPool.getMemoryUsed() - before;
+            assertThat(delta, is(lessThan(6L * 1024 * 1024)));
+        } finally {
+            buf.capacity(0);
+        }
+    }
+
+    @Nullable
+    private static BufferPoolMXBean findDirectBufferPool() {
+        for (BufferPoolMXBean pool : ManagementFactory.getPlatformMXBeans(BufferPoolMXBean.class)) {
+            if ("direct".equals(pool.getName())) {
+                return pool;
+            }
+        }
+        return null;
+    }
+
     private static void assertZeroCapacityVariant(ByteBuf buf, long expectedUsedDirectMemory) {
         assertByteBufIsUnreleasable(buf);
         assertThat(buf.isDirect(), is(true));
@@ -367,6 +501,11 @@ class BufferAllocatorsTest {
         assertThat(PlatformDependent.usedDirectMemory(), is(expectedUsedDirectMemory));
 
         buf.writeInt(marker);
+        // Invalid capacity requests must leave the initial buffer intact and readable.
+        assertThrows(IllegalArgumentException.class, () -> buf.capacity(-1));
+        assertThrows(IllegalArgumentException.class, () -> buf.capacity(buf.maxCapacity() + 1));
+        assertThat(buf.getInt(0), is(marker));
+
         buf.capacity(Math.max(8192, initialCapacity * 2));
         assertThat(buf.readInt(), is(marker));
         assertThat(buf.hasMemoryAddress(), is(initialHasMemoryAddress));

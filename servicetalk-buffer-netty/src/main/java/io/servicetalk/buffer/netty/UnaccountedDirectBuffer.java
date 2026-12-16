@@ -22,20 +22,23 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.nio.ByteBuffer;
 
+import static io.servicetalk.buffer.netty.UnreleasableDirectByteBuf.tryFreeDirect;
+
 /**
- * A {@link CleanableDirectBuffer} wrapper around a GC-managed direct {@link ByteBuffer} whose {@link #clean()} is a
- * no-op. ServiceTalk buffers are unreleasable and rely on the JVM GC to reclaim direct memory without incrementing
- * Netty's direct memory counter.
+ * A {@link CleanableDirectBuffer} wrapper around a direct {@link ByteBuffer} that does not increment Netty's
+ * direct-memory counter. ServiceTalk buffers are unreleasable, so {@link #clean()} is never invoked via
+ * {@code release()} (JVM GC reclaims the final buffer), while {@code capacity(int)} resizes can still invoke
+ * {@link #clean()} to reclaim abandoned intermediate buffers eagerly when the platform supports it.
  * <p>
  * Only loaded when running on Netty 4.2+.
  */
-final class UncleanableDirectBuffer implements CleanableDirectBuffer {
+final class UnaccountedDirectBuffer implements CleanableDirectBuffer {
 
     private static final boolean HAS_DIRECT_BYTE_BUFFER_ADDRESS = hasDirectByteBufferAddressMethod();
 
     private final ByteBuffer buffer;
 
-    UncleanableDirectBuffer(ByteBuffer buffer) {
+    UnaccountedDirectBuffer(ByteBuffer buffer) {
         this.buffer = buffer;
     }
 
@@ -46,18 +49,22 @@ final class UncleanableDirectBuffer implements CleanableDirectBuffer {
 
     @Override
     public void clean() {
-        // No-op: JVM GC reclaims the underlying direct ByteBuffer.
+        tryFreeDirect(buffer);
     }
 
     @Override
     public boolean hasMemoryAddress() {
-        return HAS_DIRECT_BYTE_BUFFER_ADDRESS ?
-                PlatformDependent.hasDirectByteBufferAddress(buffer) : PlatformDependent.hasUnsafe();
+        return hasMemoryAddress(buffer);
     }
 
     @Override
     public long memoryAddress() {
         return PlatformDependent.directBufferAddress(buffer);
+    }
+
+    static boolean hasMemoryAddress(ByteBuffer buffer) {
+        return HAS_DIRECT_BYTE_BUFFER_ADDRESS ?
+                PlatformDependent.hasDirectByteBufferAddress(buffer) : PlatformDependent.hasUnsafe();
     }
 
     private static boolean hasDirectByteBufferAddressMethod() {

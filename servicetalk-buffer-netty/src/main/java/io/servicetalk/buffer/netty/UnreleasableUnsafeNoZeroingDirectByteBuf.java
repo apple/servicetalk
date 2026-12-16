@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019, 2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -45,18 +45,18 @@ import static io.servicetalk.utils.internal.ThrowableUtils.throwException;
 
 final class UnreleasableUnsafeNoZeroingDirectByteBuf extends UnreleasableUnsafeDirectByteBuf {
 
-    private UnreleasableUnsafeNoZeroingDirectByteBuf(ByteBufAllocator alloc, ByteBuffer initialBuffer,
-                                                     int maxCapacity) {
-        super(alloc, initialBuffer, maxCapacity);
+    private UnreleasableUnsafeNoZeroingDirectByteBuf(ByteBufAllocator alloc, int initialCapacity, int maxCapacity) {
+        super(alloc, initialCapacity, maxCapacity);
     }
 
     static UnreleasableUnsafeDirectByteBuf newNoZeroingInstance(ByteBufAllocator alloc, int initialCapacity,
                                                                 int maxCapacity) {
+        if (!HAS_CLEANABLE_DIRECT_BUFFER) {
+            return new UnreleasableUnsafeNoZeroingDirectByteBuf(alloc, initialCapacity, maxCapacity);
+        }
         validateInitialCapacities(alloc, initialCapacity, maxCapacity);
         ByteBuffer initialBuffer = allocateDirectNoZeroing(initialCapacity);
-        UnreleasableUnsafeDirectByteBuf buf = HAS_CLEANABLE_DIRECT_BUFFER ?
-                new Netty42(alloc, initialBuffer, maxCapacity) :
-                new UnreleasableUnsafeNoZeroingDirectByteBuf(alloc, initialBuffer, maxCapacity);
+        UnreleasableUnsafeDirectByteBuf buf = new Netty42(alloc, initialBuffer, maxCapacity);
         buf.writerIndex(0);
         return buf;
     }
@@ -94,7 +94,7 @@ final class UnreleasableUnsafeNoZeroingDirectByteBuf extends UnreleasableUnsafeD
     private static final class Netty42 extends UnreleasableUnsafeDirectByteBuf.Netty42 {
 
         Netty42(ByteBufAllocator alloc, ByteBuffer initialBuffer, int maxCapacity) {
-            super(alloc, initialBuffer, maxCapacity);
+            super(alloc, initialBuffer, maxCapacity, true);
         }
 
         @Override

@@ -19,8 +19,10 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.UnpooledDirectByteBuf;
 import io.netty.util.internal.CleanableDirectBuffer;
+import io.netty.util.internal.PlatformDependent;
 
 import java.nio.ByteBuffer;
+import javax.annotation.Nullable;
 
 import static java.util.Objects.requireNonNull;
 
@@ -29,10 +31,21 @@ class UnreleasableDirectByteBuf extends UnpooledDirectByteBuf {
     // FIXME: 0.43 - remove after dropping support for Netty 4.1.x
     static final boolean HAS_CLEANABLE_DIRECT_BUFFER = hasCleanableDirectBuffer();
 
+    static final boolean CAN_FREE_DIRECT_BUFFER = canFreeDirectBuffer();
+
+    UnreleasableDirectByteBuf(ByteBufAllocator alloc, int initialCapacity, int maxCapacity) {
+        super(alloc, initialCapacity, maxCapacity);
+        retainOnceForUnreleasable();
+    }
+
     UnreleasableDirectByteBuf(ByteBufAllocator alloc, ByteBuffer initialBuffer, int maxCapacity) {
         // Use the ByteBuffer constructor so Netty 4.2+ does not account the allocation against
         // PlatformDependent.usedDirectMemory(), which would never be decremented because release() is a no-op.
         super(alloc, initialBuffer, maxCapacity);
+        retainOnceForUnreleasable();
+    }
+
+    private void retainOnceForUnreleasable() {
         // ServiceTalk buffers are unreleasable. There are some optimizations in Netty which use `refCnt() > 1` to
         // judge if a ByteBuf maybe shared, and if not shared Netty may assume it is safe to make changes to the
         // underlying storage (e.g. write reallocation, compact data in place) of the ByteBuf which may lead to
@@ -42,15 +55,18 @@ class UnreleasableDirectByteBuf extends UnpooledDirectByteBuf {
     }
 
     static UnreleasableDirectByteBuf newInstance(ByteBufAllocator alloc, int initialCapacity, int maxCapacity) {
+        if (!HAS_CLEANABLE_DIRECT_BUFFER) {
+            return new UnreleasableDirectByteBuf(alloc, initialCapacity, maxCapacity);
+        }
         ByteBuffer initialBuffer = allocateInitialDirectBuffer(alloc, initialCapacity, maxCapacity);
-        UnreleasableDirectByteBuf buf = newInstance(alloc, initialBuffer, maxCapacity);
+        UnreleasableDirectByteBuf buf = new Netty42(alloc, initialBuffer, maxCapacity, true);
         buf.writerIndex(0);
         return buf;
     }
 
     static UnreleasableDirectByteBuf newInstance(ByteBufAllocator alloc, ByteBuffer initialBuffer, int maxCapacity) {
         return HAS_CLEANABLE_DIRECT_BUFFER ?
-                new Netty42(alloc, initialBuffer, maxCapacity) :
+                new Netty42(alloc, initialBuffer, maxCapacity, false) :
                 new UnreleasableDirectByteBuf(alloc, initialBuffer, maxCapacity);
     }
 
@@ -73,6 +89,27 @@ class UnreleasableDirectByteBuf extends UnpooledDirectByteBuf {
         }
     }
 
+    static void tryFreeDirect(ByteBuffer buffer) {
+        if (CAN_FREE_DIRECT_BUFFER) {
+            PlatformDependent.freeDirectBuffer(buffer);
+        }
+    }
+
+    private static boolean canFreeDirectBuffer() {
+        if (PlatformDependent.isAndroid() || (PlatformDependent.javaVersion() >= 9 && !PlatformDependent.hasUnsafe())) {
+            // Avoid mistaking Netty's NOOP cleaner (which returns without throwing) for an active cleaner.
+            return false;
+        }
+        try {
+            // CleanerJava24Linker / CleanerJava25 throw UnsupportedOperationException on arbitrary ByteBuffer
+            // instances; probe once.
+            PlatformDependent.freeDirectBuffer(ByteBuffer.allocateDirect(1));
+            return true;
+        } catch (UnsupportedOperationException ignored) {
+            return false;
+        }
+    }
+
     private static boolean hasCleanableDirectBuffer() {
         try {
             Class.forName("io.netty.util.internal.CleanableDirectBuffer", false,
@@ -86,7 +123,7 @@ class UnreleasableDirectByteBuf extends UnpooledDirectByteBuf {
     @Override
     @SuppressWarnings("deprecation") // Required for Netty 4.1.x capacity(int) resizing.
     protected final void freeDirect(ByteBuffer buffer) {
-        // No-op: JVM GC reclaims direct ByteBuffers (matching Netty 4.2 UncleanableDirectBuffer.clean()).
+        tryFreeDirect(buffer);
     }
 
     @Override
@@ -123,13 +160,63 @@ class UnreleasableDirectByteBuf extends UnpooledDirectByteBuf {
     // Defer loading of CleanableDirectBuffer so this package remains compatible with Netty 4.1.x at runtime.
     private static final class Netty42 extends UnreleasableDirectByteBuf {
 
-        Netty42(ByteBufAllocator alloc, ByteBuffer initialBuffer, int maxCapacity) {
+        @Nullable
+        private ByteBuffer ownedInitialBuffer;
+        @Nullable
+        private ByteBuffer initialDirectBuffer;
+
+        Netty42(ByteBufAllocator alloc, ByteBuffer initialBuffer, int maxCapacity, boolean ownsInitialBuffer) {
             super(alloc, initialBuffer, maxCapacity);
+            this.ownedInitialBuffer = ownsInitialBuffer ? initialBuffer : null;
+            // Slice caller-supplied buffers so later caller position mutations do not affect directBufferAddress().
+            this.initialDirectBuffer = ownsInitialBuffer ? initialBuffer : initialBuffer.slice();
         }
 
         @Override
         protected CleanableDirectBuffer allocateDirectBuffer(int initialCapacity) {
-            return new UncleanableDirectBuffer(ByteBuffer.allocateDirect(initialCapacity));
+            return new UnaccountedDirectBuffer(ByteBuffer.allocateDirect(initialCapacity));
+        }
+
+        @Override
+        public ByteBuf capacity(int newCapacity) {
+            if (newCapacity != capacity() && (ownedInitialBuffer != null || initialDirectBuffer != null)) {
+                ByteBuffer initialToFree = ownedInitialBuffer;
+                super.capacity(newCapacity);
+                // Clear references only after super.capacity() succeeds so failed resizes leave this buffer intact.
+                ownedInitialBuffer = null;
+                initialDirectBuffer = null;
+                if (initialToFree != null) {
+                    // Netty 4.2's ByteBuffer constructor sets doNotFree=true, so super.capacity() did not free the
+                    // initial buffer that ServiceTalk allocated for newBuffer(). Reclaim it eagerly here.
+                    tryFreeDirect(initialToFree);
+                }
+                return this;
+            }
+            return super.capacity(newCapacity);
+        }
+
+        @Override
+        public boolean hasMemoryAddress() {
+            if (super.hasMemoryAddress()) {
+                return true;
+            }
+            // Netty 4.2.11..4.2.13 only checks `cleanable != null` in UnpooledDirectByteBuf.hasMemoryAddress(),
+            // which is false before the first resize when constructed via the ByteBuffer constructor.
+            ByteBuffer initial = initialDirectBuffer;
+            return initial != null && UnaccountedDirectBuffer.hasMemoryAddress(initial);
+        }
+
+        @Override
+        public long memoryAddress() {
+            ensureAccessible();
+            if (super.hasMemoryAddress()) {
+                return super.memoryAddress();
+            }
+            ByteBuffer initial = initialDirectBuffer;
+            if (initial != null && UnaccountedDirectBuffer.hasMemoryAddress(initial)) {
+                return PlatformDependent.directBufferAddress(initial);
+            }
+            throw new UnsupportedOperationException();
         }
     }
 }

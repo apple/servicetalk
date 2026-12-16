@@ -17,7 +17,7 @@
 <FindBugsFilter>
   <!-- Intentionally exposes the wrapped direct ByteBuffer per Netty's CleanableDirectBuffer contract -->
   <Match>
-    <Class name="io.servicetalk.buffer.netty.UncleanableDirectBuffer"/>
+    <Class name="io.servicetalk.buffer.netty.UnaccountedDirectBuffer"/>
     <Method name="buffer"/>
     <Bug pattern="EI_EXPOSE_REP"/>
   </Match>
