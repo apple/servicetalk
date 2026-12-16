@@ -233,6 +233,7 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
 
     private static final class State {
         private static final Object ADDING = new Object();
+        private static final Object ADDING_TO_NEXT = new Object();
         private static final Object TERMINATED = new Object();
         private static final AtomicReferenceFieldUpdater<State, Object> maybeAccumulatorUpdater =
                 AtomicReferenceFieldUpdater.newUpdater(State.class, Object.class, "maybeAccumulator");
@@ -251,7 +252,7 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
          *     <li>{@link #ADDING} if an item is being added to the currently active {@link Accumulator}.</li>
          *     <li>{@link NextAccumulatorHolder} if the next boundary is received while still {@link #ADDING} or
          *     finishing current {@link Accumulator}.</li>
-         *     <li>{@link AddingToNext} if an item is being added to the next {@link Accumulator} while the
+         *     <li>{@link #ADDING_TO_NEXT} if an item is being added to the next {@link Accumulator} while the
          *     previous one is still being delivered to the target.</li>
          *     <li>{@link ItemsTerminated} if the items source terminated but the target is not yet terminated because
          *     we were delivering onNext or because where was not demand.</li>
@@ -310,7 +311,8 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
                 if (cMaybeAccumulator == TERMINATED) {
                     return;
                 }
-                assert cMaybeAccumulator != ADDING; // Invocation of 'accumulate' method is expected to be sequential
+                // Invocation of 'accumulate' method is expected to be sequential
+                assert cMaybeAccumulator != ADDING && cMaybeAccumulator != ADDING_TO_NEXT;
                 // If we are ADDING and maybeAccumulator has changed then either it should have terminated or
                 // a new accumulator has been received. If a new accumulator is received, we will finish the current
                 // accumulator and emit the result.
@@ -319,11 +321,11 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
                     // visible after adding, so that `itemsTerminated` still defers to the delivering thread.
                     @SuppressWarnings("unchecked")
                     final NextAccumulatorHolder<T, B> holder = (NextAccumulatorHolder<T, B>) cMaybeAccumulator;
-                    if (maybeAccumulatorUpdater.compareAndSet(this, holder, holder.adding)) {
+                    if (maybeAccumulatorUpdater.compareAndSet(this, holder, ADDING_TO_NEXT)) {
                         holder.accumulator.accumulate(item);
                         // ADDING means the delivering thread is done and the holder's accumulator is now current.
                         final Object nextState = maybeAccumulatorUpdater.updateAndGet(this,
-                                prev -> prev == holder.adding ? holder : prev == ADDING ? holder.accumulator : prev);
+                                prev -> prev == ADDING_TO_NEXT ? holder : prev == ADDING ? holder.accumulator : prev);
                         if (nextState != holder) {
                             deliverIfNextBoundaryArrived(holder.accumulator, nextState, target);
                         }
@@ -384,7 +386,7 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
                         return;
                     }
                 } else if (NextAccumulatorHolder.class.equals(cMaybeAccumulator.getClass()) ||
-                        AddingToNext.class.equals(cMaybeAccumulator.getClass())) {
+                        cMaybeAccumulator == ADDING_TO_NEXT) {
                     // One more boundary is received when we already have a "queued" next boundary (we are in ADDING
                     // state or delivering the previous boundary, maybe while adding to the queued one), discarding it.
                     // Since we did not emit the accumulator we request one more to observe the next boundary:
@@ -416,9 +418,11 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
         <T, B> Object unwrapHolderState(final NextAccumulatorHolder<T, B> holder) {
             return maybeAccumulatorUpdater.accumulateAndGet(this,
                     // Keep "prev" state because we observed `itemsTerminated` or `accumulate` took
-                    // ownership of the `holder`. If `accumulate` is adding to the holder's accumulator, it now
-                    // owns the accumulator as if it was ADDING to the current one.
-                    holder.accumulator, (prev, next) -> prev == holder ? next : prev == holder.adding ? ADDING : prev);
+                    // ownership of the `holder`. Only one holder can be in flight at a time (extra boundaries while a
+                    // holder or ADDING_TO_NEXT is present are dropped) and `accumulate` always resolves ADDING_TO_NEXT
+                    // before returning, so any ADDING_TO_NEXT observed here belongs to `holder`; transition it to
+                    // ADDING so `accumulate` now owns `holder.accumulator` as the current one.
+                    holder.accumulator, (prev, next) -> prev == holder ? next : prev == ADDING_TO_NEXT ? ADDING : prev);
         }
 
         <T, B> void itemsTerminated(final TerminalNotification terminalNotification,
@@ -426,8 +430,7 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
             for (;;) {
                 final Object cMaybeAccumulator = maybeAccumulator;
                 // `accumulate` and `itemsTerminated` are sequential
-                assert cMaybeAccumulator != ADDING &&
-                        (cMaybeAccumulator == null || !AddingToNext.class.equals(cMaybeAccumulator.getClass()));
+                assert cMaybeAccumulator != ADDING && cMaybeAccumulator != ADDING_TO_NEXT;
                 if (cMaybeAccumulator == TERMINATED) {
                     return;
                 } else if (cMaybeAccumulator != null &&
@@ -525,19 +528,10 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
 
     private static final class NextAccumulatorHolder<T, B> {
         final CountingAccumulator<T, B> accumulator;
-        // State while an item is added to this accumulator before the previous one is delivered.
-        final AddingToNext adding = new AddingToNext();
 
         NextAccumulatorHolder(final Accumulator<T, B> accumulator) {
             this.accumulator = toCounting(accumulator);
         }
-    }
-
-    /**
-     * Marks that an item is being added to {@link NextAccumulatorHolder#accumulator} while the previous
-     * {@link Accumulator} is still being delivered to the target.
-     */
-    private static final class AddingToNext {
     }
 
     private static final class ItemsTerminated<T, B> {
