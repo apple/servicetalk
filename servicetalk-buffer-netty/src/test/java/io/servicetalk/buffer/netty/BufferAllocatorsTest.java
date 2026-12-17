@@ -401,7 +401,9 @@ class BufferAllocatorsTest {
 
     @Test
     void directBufferResizeReclaimsIntermediateBuffers() {
-        assumeTrue(UnreleasableDirectByteBuf.CAN_FREE_DIRECT_BUFFER,
+        // Support is detected by the first free, so trigger one before checking it.
+        UnreleasableDirectByteBuf.tryFreeDirect(ByteBuffer.allocateDirect(1));
+        assumeTrue(UnreleasableDirectByteBuf.canFreeDirectBuffer(),
                 "Platform does not support eager direct ByteBuffer freeing");
         BufferPoolMXBean directPool = findDirectBufferPool();
         assumeTrue(directPool != null, "JVM does not expose direct BufferPoolMXBean");

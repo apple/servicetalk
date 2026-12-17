@@ -31,7 +31,11 @@ class UnreleasableDirectByteBuf extends UnpooledDirectByteBuf {
     // FIXME: 0.43 - remove after dropping support for Netty 4.1.x
     static final boolean HAS_CLEANABLE_DIRECT_BUFFER = hasCleanableDirectBuffer();
 
-    static final boolean CAN_FREE_DIRECT_BUFFER = canFreeDirectBuffer();
+    // Starts optimistic and is cleared by the first unsupported free. Do not probe with a direct allocation here: it
+    // can throw OutOfMemoryError and leave this class permanently uninitialized.
+    // Netty's NOOP cleaner returns without throwing, so platforms that use it are excluded upfront.
+    private static volatile boolean canFreeDirectBuffer = !(PlatformDependent.isAndroid() ||
+            (PlatformDependent.javaVersion() >= 9 && !PlatformDependent.hasUnsafe()));
 
     UnreleasableDirectByteBuf(ByteBufAllocator alloc, int initialCapacity, int maxCapacity) {
         super(alloc, initialCapacity, maxCapacity);
@@ -89,24 +93,19 @@ class UnreleasableDirectByteBuf extends UnpooledDirectByteBuf {
         }
     }
 
-    static void tryFreeDirect(ByteBuffer buffer) {
-        if (CAN_FREE_DIRECT_BUFFER) {
-            PlatformDependent.freeDirectBuffer(buffer);
-        }
+    static boolean canFreeDirectBuffer() {
+        return canFreeDirectBuffer;
     }
 
-    private static boolean canFreeDirectBuffer() {
-        if (PlatformDependent.isAndroid() || (PlatformDependent.javaVersion() >= 9 && !PlatformDependent.hasUnsafe())) {
-            // Avoid mistaking Netty's NOOP cleaner (which returns without throwing) for an active cleaner.
-            return false;
+    static void tryFreeDirect(ByteBuffer buffer) {
+        if (!canFreeDirectBuffer) {
+            return;
         }
         try {
-            // CleanerJava24Linker / CleanerJava25 throw UnsupportedOperationException on arbitrary ByteBuffer
-            // instances; probe once.
-            PlatformDependent.freeDirectBuffer(ByteBuffer.allocateDirect(1));
-            return true;
+            PlatformDependent.freeDirectBuffer(buffer);
         } catch (UnsupportedOperationException ignored) {
-            return false;
+            // CleanerJava24Linker / CleanerJava25 do not support arbitrary ByteBuffer instances, leave them to the GC.
+            canFreeDirectBuffer = false;
         }
     }
 
