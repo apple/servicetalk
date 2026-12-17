@@ -328,6 +328,10 @@ requests to demonstrate client retry.
 Async `Hello World` example that demonstrates how retry can be requested for a single-address client.
 * link:{source-root}/servicetalk-examples/http/retry/src/main/java/io/servicetalk/examples/http/retry/RetryUrlClient.java[RetryUrlClient.java] -
 Async `Hello World` example that demonstrates how retry can be requested for a multi-address client.
+* link:{source-root}/servicetalk-examples/http/retry/src/main/java/io/servicetalk/examples/http/retry/RetryBudgetClient.java[RetryBudgetClient.java] -
+Async `Hello World` example that limits retries across requests with a retry budget.
+* link:{source-root}/servicetalk-examples/http/retry/src/main/java/io/servicetalk/examples/http/retry/RetryBudgetUrlClient.java[RetryBudgetUrlClient.java] -
+Async `Hello World` example that gives each host of a multi-address client its own retry budget.
 
 [#TrafficResiliency]
 == Traffic Resiliency

@@ -1,5 +1,5 @@
 /*
- * Copyright © 2020-2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2020-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -233,6 +233,7 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
 
     private static final class State {
         private static final Object ADDING = new Object();
+        private static final Object ADDING_TO_NEXT = new Object();
         private static final Object TERMINATED = new Object();
         private static final AtomicReferenceFieldUpdater<State, Object> maybeAccumulatorUpdater =
                 AtomicReferenceFieldUpdater.newUpdater(State.class, Object.class, "maybeAccumulator");
@@ -251,6 +252,8 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
          *     <li>{@link #ADDING} if an item is being added to the currently active {@link Accumulator}.</li>
          *     <li>{@link NextAccumulatorHolder} if the next boundary is received while still {@link #ADDING} or
          *     finishing current {@link Accumulator}.</li>
+         *     <li>{@link #ADDING_TO_NEXT} if an item is being added to the next {@link Accumulator} while the
+         *     previous one is still being delivered to the target.</li>
          *     <li>{@link ItemsTerminated} if the items source terminated but the target is not yet terminated because
          *     we were delivering onNext or because where was not demand.</li>
          *     <li>{@link #TERMINATED} if the target subscriber has been terminated (or cancelled).</li>
@@ -308,33 +311,49 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
                 if (cMaybeAccumulator == TERMINATED) {
                     return;
                 }
-                assert cMaybeAccumulator != ADDING; // Invocation of 'accumulate' method is expected to be sequential
+                // Invocation of 'accumulate' method is expected to be sequential
+                assert cMaybeAccumulator != ADDING && cMaybeAccumulator != ADDING_TO_NEXT;
                 // If we are ADDING and maybeAccumulator has changed then either it should have terminated or
                 // a new accumulator has been received. If a new accumulator is received, we will finish the current
                 // accumulator and emit the result.
-                if (maybeAccumulatorUpdater.compareAndSet(this, cMaybeAccumulator, ADDING)) {
-                    // Use the next accumulator if the current one is already on the way to the target:
+                if (NextAccumulatorHolder.class.equals(cMaybeAccumulator.getClass())) {
+                    // The current accumulator is on the way to the target, so add to the next one. Keep the holder
+                    // visible after adding, so that `itemsTerminated` still defers to the delivering thread.
                     @SuppressWarnings("unchecked")
-                    final Accumulator<T, B> accumulator =
-                            NextAccumulatorHolder.class.equals(cMaybeAccumulator.getClass()) ?
-                                    ((NextAccumulatorHolder<T, B>) cMaybeAccumulator).accumulator :
-                                    (Accumulator<T, B>) cMaybeAccumulator;
-                    accumulator.accumulate(item);
-                    final Object nextState = maybeAccumulatorUpdater.accumulateAndGet(this, accumulator,
-                            (prev, next) -> prev == ADDING ? next : prev);
-                    if (nextState == accumulator || nextState == TERMINATED) {
+                    final NextAccumulatorHolder<T, B> holder = (NextAccumulatorHolder<T, B>) cMaybeAccumulator;
+                    if (maybeAccumulatorUpdater.compareAndSet(this, holder, ADDING_TO_NEXT)) {
+                        holder.accumulator.accumulate(item);
+                        // ADDING means the delivering thread is done and the holder's accumulator is now current.
+                        final Object nextState = maybeAccumulatorUpdater.updateAndGet(this,
+                                prev -> prev == ADDING_TO_NEXT ? holder : prev == ADDING ? holder.accumulator : prev);
+                        if (nextState != holder) {
+                            deliverIfNextBoundaryArrived(holder.accumulator, nextState, target);
+                        }
                         return;
                     }
-                    // Received the next boundary while adding, deliver current accumulator and unwrap the next boundary
+                } else if (maybeAccumulatorUpdater.compareAndSet(this, cMaybeAccumulator, ADDING)) {
                     @SuppressWarnings("unchecked")
-                    final NextAccumulatorHolder<T, B> holder = (NextAccumulatorHolder<T, B>) nextState;
-                    try {
-                        deliverOnNext(accumulator, target);
-                    } finally {
-                        unwrapHolderState(holder);
-                    }
+                    final Accumulator<T, B> accumulator = (Accumulator<T, B>) cMaybeAccumulator;
+                    accumulator.accumulate(item);
+                    deliverIfNextBoundaryArrived(accumulator, maybeAccumulatorUpdater.accumulateAndGet(this,
+                            accumulator, (prev, next) -> prev == ADDING ? next : prev), target);
                     return;
                 }
+            }
+        }
+
+        private <T, B> void deliverIfNextBoundaryArrived(final Accumulator<T, B> accumulator, final Object nextState,
+                                                         final Subscriber<? super B> target) {
+            if (nextState == accumulator || nextState == TERMINATED) {
+                return;
+            }
+            // Received the next boundary while adding, deliver current accumulator and unwrap the next boundary
+            @SuppressWarnings("unchecked")
+            final NextAccumulatorHolder<T, B> holder = (NextAccumulatorHolder<T, B>) nextState;
+            try {
+                deliverOnNext(accumulator, target);
+            } finally {
+                unwrapHolderState(holder);
             }
         }
 
@@ -366,9 +385,10 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
                         // Thread that is ADDING will observe the change and emit the current accumulator
                         return;
                     }
-                } else if (NextAccumulatorHolder.class.equals(cMaybeAccumulator.getClass())) {
+                } else if (NextAccumulatorHolder.class.equals(cMaybeAccumulator.getClass()) ||
+                        cMaybeAccumulator == ADDING_TO_NEXT) {
                     // One more boundary is received when we already have a "queued" next boundary (we are in ADDING
-                    // state or delivering the previous boundary), discarding it.
+                    // state or delivering the previous boundary, maybe while adding to the queued one), discarding it.
                     // Since we did not emit the accumulator we request one more to observe the next boundary:
                     bSubscription.request(1);
                     return;
@@ -398,15 +418,19 @@ final class PublisherBuffer<T, B> extends AbstractAsynchronousPublisherOperator<
         <T, B> Object unwrapHolderState(final NextAccumulatorHolder<T, B> holder) {
             return maybeAccumulatorUpdater.accumulateAndGet(this,
                     // Keep "prev" state because we observed `itemsTerminated` or `accumulate` took
-                    // ownership of the `holder`
-                    holder.accumulator, (prev, next) -> prev == holder ? next : prev);
+                    // ownership of the `holder`. Only one holder can be in flight at a time (extra boundaries while a
+                    // holder or ADDING_TO_NEXT is present are dropped) and `accumulate` always resolves ADDING_TO_NEXT
+                    // before returning, so any ADDING_TO_NEXT observed here belongs to `holder`; transition it to
+                    // ADDING so `accumulate` now owns `holder.accumulator` as the current one.
+                    holder.accumulator, (prev, next) -> prev == holder ? next : prev == ADDING_TO_NEXT ? ADDING : prev);
         }
 
         <T, B> void itemsTerminated(final TerminalNotification terminalNotification,
                                     final Subscriber<? super B> target, final Cancellable bCancellable) {
             for (;;) {
                 final Object cMaybeAccumulator = maybeAccumulator;
-                assert cMaybeAccumulator != ADDING; // `accumulate` and `itemsTerminated` are sequential
+                // `accumulate` and `itemsTerminated` are sequential
+                assert cMaybeAccumulator != ADDING && cMaybeAccumulator != ADDING_TO_NEXT;
                 if (cMaybeAccumulator == TERMINATED) {
                     return;
                 } else if (cMaybeAccumulator != null &&
