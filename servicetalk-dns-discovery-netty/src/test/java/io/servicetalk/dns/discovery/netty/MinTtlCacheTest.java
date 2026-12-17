@@ -90,6 +90,33 @@ class MinTtlCacheTest {
         assertThat(cache.minTtl(HOSTNAME), is(INITIAL_TTL));
     }
 
+    @Test
+    void minTtlUsesFreshRecordTtlAfterStoredExpiryPasses() {
+        AtomicLong nanos = new AtomicLong();
+        MinTtlCache cache = new MinTtlCache(mock(DnsCache.class), INITIAL_TTL,
+                unit -> unit.convert(nanos.get(), NANOSECONDS));
+        cacheAddress(cache);
+        // The stored expiry passes without prepareForResolution() clearing it (non-scheduled query path),
+        // then a fresh record for the same hostname is cached.
+        nanos.set(SECONDS.toNanos(ORIGINAL_TTL + 1));
+        cacheAddress(cache);
+
+        assertThat(cache.minTtl(HOSTNAME), is(ORIGINAL_TTL));
+    }
+
+    @Test
+    void minTtlKeepsEarliestExpiryThatHasNotPassed() {
+        AtomicLong nanos = new AtomicLong();
+        MinTtlCache cache = new MinTtlCache(mock(DnsCache.class), INITIAL_TTL,
+                unit -> unit.convert(nanos.get(), NANOSECONDS));
+        cacheAddress(cache);
+        nanos.set(SECONDS.toNanos(1));
+        cache.cache(HOSTNAME, EMPTY_ADDITIONALS, InetAddress.getLoopbackAddress(), 60,
+                mock(EventLoop.class));
+
+        assertThat(cache.minTtl(HOSTNAME), is(ORIGINAL_TTL - 1));
+    }
+
     @ParameterizedTest(name = "{displayName} [{index}] minOriginalTtl={0}")
     @ValueSource(longs = {1, 3})
     void minTtlWhenTimeSourceWrapsReportsMinOriginalTtl(long minOriginalTtl) {

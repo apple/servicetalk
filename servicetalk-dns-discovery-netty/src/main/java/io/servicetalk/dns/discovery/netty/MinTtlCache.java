@@ -107,8 +107,12 @@ final class MinTtlCache implements DnsCache {
     public DnsCacheEntry cache(final String hostname, final DnsRecord[] additionals, final InetAddress address,
                                final long originalTtl, final EventLoop loop) {
         // Like System.nanoTime(), the time source may wrap: let the sum overflow and compare by difference.
-        final long expiryNanos = timeSource.currentTime(NANOSECONDS) + SECONDS.toNanos(max(initialTtl, originalTtl));
-        minExpiryMap.merge(hostname, expiryNanos, (a, b) -> a - b <= 0 ? a : b);
+        final long nowNanos = timeSource.currentTime(NANOSECONDS);
+        final long expiryNanos = nowNanos + SECONDS.toNanos(max(initialTtl, originalTtl));
+        // Replace a stored expiry that has already passed: on non-scheduled queries it is not cleared by
+        // prepareForResolution(), and keeping it would shadow the fresh record's TTL with initialTtl.
+        minExpiryMap.merge(hostname, expiryNanos,
+                (stored, fresh) -> stored - nowNanos <= 0 ? fresh : (stored - fresh <= 0 ? stored : fresh));
         return cache.cache(hostname, additionals, address, originalTtl, loop);
     }
 
