@@ -58,7 +58,6 @@ import javax.annotation.Nullable;
 import static io.servicetalk.concurrent.api.Publisher.from;
 import static io.servicetalk.concurrent.api.Single.defer;
 import static io.servicetalk.concurrent.api.Single.failed;
-import static io.servicetalk.concurrent.internal.TestTimeoutConstants.DEFAULT_TIMEOUT_SECONDS;
 import static io.servicetalk.http.api.HttpProtocolVersion.HTTP_2_0;
 import static io.servicetalk.http.api.HttpResponseStatus.OK;
 import static io.servicetalk.http.api.HttpSerializers.appSerializerUtf8FixLen;
@@ -68,7 +67,6 @@ import static io.servicetalk.http.netty.HttpProtocol.HTTP_2;
 import static io.servicetalk.http.netty.TestServiceStreaming.SVC_ECHO;
 import static io.servicetalk.transport.api.IoThreadFactory.IoThread.currentThreadIsIoThread;
 import static io.servicetalk.utils.internal.ThrowableUtils.throwException;
-import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.instanceOf;
@@ -232,7 +230,7 @@ class H2ResponseCancelTest extends AbstractNettyHttpServerTest {
                             public ReadObserver onNewRead() {
                                 if (subscribeResponseReadLate && !currentThreadIsIoThread()) {
                                     try {
-                                        streamClosed.await(DEFAULT_TIMEOUT_SECONDS, SECONDS);
+                                        streamClosed.await();
                                     } catch (InterruptedException e) {
                                         Thread.currentThread().interrupt();
                                     }
