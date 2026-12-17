@@ -24,6 +24,7 @@ import io.servicetalk.http.api.FilterableStreamingHttpConnection;
 import io.servicetalk.http.api.HttpServiceContext;
 import io.servicetalk.http.api.ReservedStreamingHttpConnection;
 import io.servicetalk.http.api.StreamingHttpConnection;
+import io.servicetalk.http.api.StreamingHttpConnectionFilter;
 import io.servicetalk.http.api.StreamingHttpRequest;
 import io.servicetalk.http.api.StreamingHttpRequestFactory;
 import io.servicetalk.http.api.StreamingHttpRequester;
@@ -31,9 +32,18 @@ import io.servicetalk.http.api.StreamingHttpResponse;
 import io.servicetalk.http.api.StreamingHttpResponseFactory;
 import io.servicetalk.http.api.StreamingHttpServiceFilter;
 import io.servicetalk.http.netty.NettyHttp2ExceptionUtils.H2StreamResetException;
+import io.servicetalk.transport.api.ConnectionInfo;
+import io.servicetalk.transport.api.ConnectionObserver;
+import io.servicetalk.transport.api.ConnectionObserver.DataObserver;
+import io.servicetalk.transport.api.ConnectionObserver.MultiplexedObserver;
+import io.servicetalk.transport.api.ConnectionObserver.ReadObserver;
+import io.servicetalk.transport.api.ConnectionObserver.StreamObserver;
 import io.servicetalk.transport.api.ExecutionStrategy;
 import io.servicetalk.transport.api.TransportObserver;
+import io.servicetalk.transport.netty.internal.NettyConnectionContext;
+import io.servicetalk.transport.netty.internal.NoopTransportObserver;
 
+import io.netty.channel.EventLoop;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
@@ -55,6 +65,7 @@ import static io.servicetalk.http.netty.AbstractNettyHttpServerTest.ExecutorSupp
 import static io.servicetalk.http.netty.AbstractNettyHttpServerTest.ExecutorSupplier.CACHED_SERVER;
 import static io.servicetalk.http.netty.HttpProtocol.HTTP_2;
 import static io.servicetalk.http.netty.TestServiceStreaming.SVC_ECHO;
+import static io.servicetalk.transport.api.IoThreadFactory.IoThread.currentThreadIsIoThread;
 import static io.servicetalk.utils.internal.ThrowableUtils.throwException;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.empty;
@@ -73,6 +84,8 @@ class H2ResponseCancelTest extends AbstractNettyHttpServerTest {
     private final CountDownLatch secondResponseLatch = new CountDownLatch(1);
 
     private final AtomicInteger newConnectionsCounter = new AtomicInteger();
+
+    private volatile boolean subscribeResponseReadLate;
 
     @SuppressWarnings("PMD.ConstructorCallsOverridableMethod")
     H2ResponseCancelTest() {
@@ -111,6 +124,22 @@ class H2ResponseCancelTest extends AbstractNettyHttpServerTest {
                         });
                     }
                 }, ExecutionStrategy.offloadNone()));
+        connectionFilterFactory(connection -> new StreamingHttpConnectionFilter(connection) {
+            @Override
+            public Single<StreamingHttpResponse> request(StreamingHttpRequest request) {
+                if (!subscribeResponseReadLate) {
+                    return delegate().request(request);
+                }
+                // The stream finishes opening while the caller thread is still subscribing.
+                EventLoop eventLoop = ((NettyConnectionContext) connectionContext()).nettyChannel().eventLoop();
+                return delegate().request(request).whenOnSubscribe(__ -> {
+                    if (!eventLoop.inEventLoop()) {
+                        eventLoop.submit(() -> { }).syncUninterruptibly();
+                    }
+                });
+            }
+        });
+        transportObserver(holdReadSubscribeUntilStreamClosed(), NoopTransportObserver.INSTANCE);
         setUp(CACHED, CACHED_SERVER);
     }
 
@@ -152,6 +181,14 @@ class H2ResponseCancelTest extends AbstractNettyHttpServerTest {
         assertThat("Connection closed unexpectedly", connectionClosed.get(), is(false));
     }
 
+    @Test
+    void testServerClosesStreamBeforeResponseReadSubscribed() throws Exception {
+        subscribeResponseReadLate = true;
+        ExecutionException e = assertThrows(ExecutionException.class,
+                () -> makeRequest(newRequest(streamingHttpConnection(), "close")));
+        assertThat(e.getCause(), instanceOf(H2StreamResetException.class));
+    }
+
     private void requestCancellationResetsStreamButNotParentConnection(StreamingHttpRequester requester)
             throws Exception {
 
@@ -178,6 +215,49 @@ class H2ResponseCancelTest extends AbstractNettyHttpServerTest {
         assertSerializedResponse(responses.take(), HTTP_2_0, OK, "first");
         // Make sure we can use the same connection for future requests:
         assertSerializedResponse(makeRequest(newRequest(requester, "third")), HTTP_2_0, OK, "third");
+    }
+
+    private TransportObserver holdReadSubscribeUntilStreamClosed() {
+        MultiplexedObserver multiplexedObserver = new MultiplexedObserver() {
+            @Override
+            public StreamObserver onNewStream() {
+                CountDownLatch streamClosed = new CountDownLatch(1);
+                return new StreamObserver() {
+                    @Override
+                    public DataObserver streamEstablished() {
+                        return new DataObserver() {
+                            @Override
+                            public ReadObserver onNewRead() {
+                                if (subscribeResponseReadLate && !currentThreadIsIoThread()) {
+                                    try {
+                                        streamClosed.await();
+                                    } catch (InterruptedException e) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                }
+                                return DataObserver.super.onNewRead();
+                            }
+                        };
+                    }
+
+                    @Override
+                    public void streamClosed(Throwable error) {
+                        streamClosed.countDown();
+                    }
+
+                    @Override
+                    public void streamClosed() {
+                        streamClosed.countDown();
+                    }
+                };
+            }
+        };
+        return (localAddress, remoteAddress) -> new ConnectionObserver() {
+            @Override
+            public MultiplexedObserver multiplexedConnectionEstablished(ConnectionInfo info) {
+                return multiplexedObserver;
+            }
+        };
     }
 
     private static StreamingHttpRequest newRequest(StreamingHttpRequestFactory requestFactory, String param) {

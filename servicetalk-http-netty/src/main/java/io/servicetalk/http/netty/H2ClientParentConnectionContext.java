@@ -288,11 +288,11 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                 @Override
                 protected void handleSubscribe(final Subscriber<? super StreamingHttpResponse> subscriber) {
                     final StreamObserver observer = multiplexedObserver.onNewStream();
+                    final EventExecutor e = parentContext.nettyChannel().eventLoop();
                     final Promise<Http2StreamChannel> promise;
                     final SequentialCancellable sequentialCancellable;
                     OnStreamClosedRunnable ownedRunnable = null;
                     try {
-                        final EventExecutor e = parentContext.nettyChannel().eventLoop();
                         promise = e.newPromise();
                         // Take ownership of the Runnable associated with the request (if any) before we start opening
                         // a new stream. If we move this action to childChannelActive, the
@@ -341,10 +341,12 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                     }
 
                     final Runnable onCloseRunnable = ownedRunnable;
-                    if (promise.isDone()) {
+                    if (promise.isDone() && e.inEventLoop()) {
                         childChannelActive(promise, subscriber, sequentialCancellable, request, observer,
                                 allowDropTrailersReadFromTransport, onCloseRunnable, payloadSizeLimiter);
                     } else {
+                        // Off the event loop the response read subscribes asynchronously, so a reset that arrives
+                        // first would surface as a ClosedChannelException instead of the reset.
                         promise.addListener((FutureListener<Http2StreamChannel>) future -> childChannelActive(
                                 future, subscriber, sequentialCancellable, request, observer,
                                 allowDropTrailersReadFromTransport, onCloseRunnable, payloadSizeLimiter));
