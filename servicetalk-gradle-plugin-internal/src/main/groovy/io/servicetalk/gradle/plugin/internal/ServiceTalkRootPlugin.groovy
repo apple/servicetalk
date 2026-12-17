@@ -47,6 +47,14 @@ final class ServiceTalkRootPlugin extends ServiceTalkCorePlugin {
         return
       }
 
+      // IDE sync builds the workspace model without holding project locks. Resolving subprojects' javadoc
+      // classpaths during configuration is not allowed in that state on Gradle 9, so skip the task.
+      if (Boolean.getBoolean("idea.sync.active")) {
+        project.logger.lifecycle(
+            "Skipping 'javadocAll' task registration: build is running in IDE sync mode")
+        return
+      }
+
       def javadocAllTask = tasks.register("javadocAll", Javadoc) {
         description = "Consolidate sub-project's Javadoc into a single location"
         group = "documentation"
@@ -74,10 +82,10 @@ final class ServiceTalkRootPlugin extends ServiceTalkCorePlugin {
                 && !it.name.endsWith("-jackson3")
           }.each { prj ->
             prj.tasks.withType(Javadoc).findAll {it.name.equals("javadoc")}.each { javadocTask ->
-              // Keep the collections lazy: resolving the classpath during configuration fails IDE model
-              // building on Gradle 9 with "without an exclusive lock".
-              aggregatedSources.from(javadocTask.source)
-              aggregatedClasspath.from(javadocTask.classpath)
+              // Use .from and .files to eagerly resolve during configuration phase.
+              // IDE sync skips registering this aggregation above.
+              aggregatedSources.from(javadocTask.source.files)
+              aggregatedClasspath.from(javadocTask.classpath.files)
               // excludes/includes are Sets, safe to use +=
               excludes += javadocTask.excludes
               includes += javadocTask.includes
