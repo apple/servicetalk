@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019, 2026 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -30,6 +30,7 @@ import javax.annotation.Nullable;
 
 import static io.netty.handler.codec.http.HttpHeaderNames.TE;
 import static io.netty.handler.codec.http.HttpHeaderValues.TRAILERS;
+import static io.servicetalk.buffer.api.CharSequences.contentEquals;
 import static io.servicetalk.buffer.api.CharSequences.contentEqualsIgnoreCase;
 import static io.servicetalk.buffer.api.CharSequences.newAsciiString;
 import static io.servicetalk.http.api.HttpHeaderNames.CONNECTION;
@@ -208,32 +209,28 @@ final class H2ToStH1Utils {
         throw new IllegalArgumentException("cookie '" + name + "': cookie is not allowed to end with ;");
     }
 
-    static Http2Headers h1HeadersToH2Headers(HttpHeaders h1Headers) {
-
-        // H2 doesn't support connection headers, so remove each one, and the headers corresponding to the
-        // connection value.
-        // https://tools.ietf.org/html/rfc7540#section-8.1.2.2
+    static Http2Headers h1HeadersToH2Headers(HttpHeaders h1Headers, boolean requestHeaders) {
+        // Remove connection-specific fields named by Connection.
+        // https://www.rfc-editor.org/rfc/rfc9110#section-7.6.1
         Iterator<? extends CharSequence> connectionItr = h1Headers.valuesIterator(CONNECTION);
-        if (connectionItr.hasNext()) {
-            do {
-                CharSequence connectionHeader = connectionItr.next();
-                connectionItr.remove();
-                int i = indexOf(connectionHeader, ',', 0);
-                if (i != -1) {
-                    int start = 0;
-                    do {
-                        h1Headers.remove(connectionHeader.subSequence(start, i));
-                        start = i + 1;
-                        // Skip OWS
-                        if (start < connectionHeader.length() && connectionHeader.charAt(start) == ' ') {
-                            ++start;
+        while (connectionItr.hasNext()) {
+            CharSequence value = connectionItr.next();
+            connectionItr.remove();
+            int start = 0;
+            for (int i = 0; i <= value.length(); ++i) {
+                if (i == value.length() || value.charAt(i) == ',') {
+                    start = skipOWS(value, start, i);
+                    int end = trimTrailingOWS(value, start, i);
+                    if (start < end) {
+                        CharSequence option = value.subSequence(start, end);
+                        // Removing Connection by name would also remove field lines the iterator has yet to visit.
+                        if (!contentEqualsIgnoreCase(option, CONNECTION) && !contentEqualsIgnoreCase(option, TE)) {
+                            h1Headers.remove(option);
                         }
-                    } while (start < connectionHeader.length() && (i = indexOf(connectionHeader, ',', start)) != -1);
-                    h1Headers.remove(connectionHeader.subSequence(start, connectionHeader.length()));
-                } else {
-                    h1Headers.remove(connectionHeader);
+                    }
+                    start = i + 1;
                 }
-            } while (connectionItr.hasNext());
+            }
         }
 
         // remove other illegal headers
@@ -242,43 +239,12 @@ final class H2ToStH1Utils {
         h1Headers.remove(UPGRADE);
         h1Headers.remove(PROXY_CONNECTION);
 
-        // TE header is treated specially https://tools.ietf.org/html/rfc7540#section-8.1.2.2
-        // (only value of "trailers" is allowed).
-        Iterator<? extends CharSequence> teItr = h1Headers.valuesIterator(TE);
-        boolean addTrailers = false;
-        while (teItr.hasNext()) {
-            final CharSequence teSequence = teItr.next();
-            if (addTrailers) {
-                teItr.remove();
-            } else {
-                int i = indexOf(teSequence, ',', 0);
-                if (i != -1) {
-                    int start = 0;
-                    do {
-                        if (contentEqualsIgnoreCase(teSequence.subSequence(start, i), TRAILERS)) {
-                            addTrailers = true;
-                            break;
-                        }
-                        start = i + 1;
-                        // Check if we need to skip OWS
-                        // https://www.rfc-editor.org/rfc/rfc9110.html#section-10.1.4
-                        if (start < teSequence.length() && teSequence.charAt(start) == ' ') {
-                            ++start;
-                        }
-                    } while (start < teSequence.length() && (i = indexOf(teSequence, ',', start)) != -1);
-
-                    if (!addTrailers && start < teSequence.length() &&
-                            contentEqualsIgnoreCase(teSequence.subSequence(start, teSequence.length()), TRAILERS)) {
-                        addTrailers = true;
-                    }
-                    teItr.remove();
-                } else if (!contentEqualsIgnoreCase(teSequence, TRAILERS)) {
-                    teItr.remove();
-                }
-            }
-        }
-        if (addTrailers) { // add after iteration to avoid concurrent modification.
-            h1Headers.add(TE, TRAILERS);
+        // HTTP/2 permits TE only in request headers, with the value "trailers".
+        // https://www.rfc-editor.org/rfc/rfc9113#section-8.2.2
+        if (requestHeaders) {
+            filterRequestTe(h1Headers);
+        } else {
+            h1Headers.remove(TE);
         }
 
         h1HeadersSplitCookieCrumbs(h1Headers);
@@ -290,5 +256,70 @@ final class H2ToStH1Utils {
         // validateNames=false: on this outbound path the names were already validated at the HTTP API layer when
         // they were added to h1Headers (HeaderUtils.validateToken), so ServiceTalkHttp2Headers must not re-validate.
         return new ServiceTalkHttp2Headers(h1Headers, true, false, false);
+    }
+
+    private static void filterRequestTe(HttpHeaders headers) {
+        Iterator<? extends CharSequence> values = headers.valuesIterator(TE);
+        while (values.hasNext()) {
+            CharSequence value = values.next();
+            if (!values.hasNext() && contentEquals(value, TRAILERS)) {
+                return;
+            }
+            if (containsTrailers(value)) {
+                headers.set(TE, TRAILERS);
+                return;
+            }
+            values.remove();
+        }
+    }
+
+    private static boolean containsTrailers(CharSequence value) {
+        int start = 0;
+        while (start < value.length()) {
+            int comma = nextTeSeparator(value, start);
+            start = skipOWS(value, start, comma);
+            int end = trimTrailingOWS(value, start, comma);
+            if (end - start == TRAILERS.length() && TRAILERS.regionMatches(true, 0, value, start, TRAILERS.length())) {
+                return true;
+            }
+            start = comma + 1;
+        }
+        return false;
+    }
+
+    private static int nextTeSeparator(CharSequence value, int i) {
+        // Quoted transfer-coding parameters may contain commas and escaped quotes.
+        // https://www.rfc-editor.org/rfc/rfc9110#section-10.1.4
+        boolean quoted = false;
+        while (i < value.length()) {
+            char c = value.charAt(i);
+            if (c == '"') {
+                quoted = !quoted;
+            } else if (quoted && c == '\\') {
+                ++i;
+            } else if (!quoted && c == ',') {
+                return i;
+            }
+            ++i;
+        }
+        return value.length();
+    }
+
+    private static int skipOWS(CharSequence value, int start, int end) {
+        while (start < end && isOWSChar(value.charAt(start))) {
+            ++start;
+        }
+        return start;
+    }
+
+    private static int trimTrailingOWS(CharSequence value, int start, int end) {
+        while (end > start && isOWSChar(value.charAt(end - 1))) {
+            --end;
+        }
+        return end;
+    }
+
+    private static boolean isOWSChar(char value) {
+        return value == ' ' || value == '\t';
     }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright © 2021, 2026 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2021-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,6 +21,7 @@ import io.servicetalk.http.api.HttpCookiePair;
 import io.servicetalk.http.api.HttpHeaders;
 import io.servicetalk.http.api.HttpHeadersFactory;
 
+import io.netty.handler.codec.http2.Http2Headers;
 import io.netty.util.AsciiString;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -31,16 +32,22 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
 
+import static io.netty.handler.codec.http.HttpHeaderValues.TRAILERS;
 import static io.netty.util.internal.PlatformDependent.hashCodeAscii;
 import static io.servicetalk.buffer.api.CharSequences.caseInsensitiveHashCode;
+import static io.servicetalk.buffer.api.Matchers.contentEqualTo;
 import static io.servicetalk.http.api.HttpHeaderNames.ACCEPT_PATCH;
+import static io.servicetalk.http.api.HttpHeaderNames.CONNECTION;
 import static io.servicetalk.http.api.HttpHeaderNames.COOKIE;
 import static io.servicetalk.http.api.HttpHeaderNames.EXPIRES;
+import static io.servicetalk.http.api.HttpHeaderNames.TE;
 import static io.servicetalk.http.netty.H2ToStH1Utils.h1HeadersSplitCookieCrumbs;
+import static io.servicetalk.http.netty.H2ToStH1Utils.h1HeadersToH2Headers;
 import static io.servicetalk.http.netty.H2ToStH1Utils.invalidPathReason;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.util.Arrays.asList;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -56,6 +63,124 @@ class H2ToStH1UtilsTest {
     private static final HttpHeadersFactory H1_FACTORY = new DefaultHttpHeadersFactory(true, true, false,
             ARRAY_SIZE_HINT, 0);
     private static final HttpHeadersFactory H2_FACTORY = new H2HeadersFactory(true, true, false, ARRAY_SIZE_HINT, 0);
+
+    @Test
+    void h1HeadersToH2HeadersRemovesSingleConnectionOptionWithOws() {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(CONNECTION, " \tconn1 \t");
+        headers.add("conn1", "value");
+        assertThat(h1HeadersToH2Headers(headers, true).contains("conn1"), is(false));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] connection={0}")
+    @ValueSource(strings = {"conn1 , conn2", " \tconn1 \t,\t conn2 \t", "conn1,,conn2", "conn1, \t ,conn2",
+            ",conn1,conn2,"})
+    void h1HeadersToH2HeadersRemovesNamedHeadersAndIgnoresEmptyOptions(String connection) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(CONNECTION, connection);
+        headers.add("conn1", "one");
+        headers.add("conn2", "two");
+        headers.add("unrelated", "keep");
+
+        Http2Headers converted = h1HeadersToH2Headers(headers, true);
+        assertThat(converted.contains(CONNECTION), is(false));
+        assertThat(converted.contains("conn1"), is(false));
+        assertThat(converted.contains("conn2"), is(false));
+        assertThat(converted.get("unrelated"), equalTo("keep"));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] connection={0}")
+    @ValueSource(strings = {"TE", "TE, close", "TE , close", "conn1,\tTe \t"})
+    void h1HeadersToH2HeadersKeepsTeTrailersWhenNamedByConnection(String connection) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(CONNECTION, connection);
+        headers.add(TE, "Trailers");
+        Http2Headers converted = h1HeadersToH2Headers(headers, true);
+        assertThat(converted.contains(CONNECTION), is(false));
+        assertThat(converted.getAll(TE), contains(contentEqualTo(TRAILERS)));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] te={0}")
+    @ValueSource(strings = {"gzip", "example;param=\"a,trailers,b\"", "example;param=\"a,trailers,b\", gzip"})
+    void h1HeadersToH2HeadersFiltersUnsupportedTeWhenNamedByConnection(String te) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(CONNECTION, "TE");
+        headers.add(TE, te);
+        assertThat(h1HeadersToH2Headers(headers, true).contains(TE), is(false));
+    }
+
+    @Test
+    void h1HeadersToH2HeadersRemovesUnsupportedTeOutsideRequests() {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(TE, "gzip");
+        headers.add(TE, "gzip, compress,deflate");
+        assertThat(h1HeadersToH2Headers(headers, false).contains(TE), is(false));
+    }
+
+    @Test
+    void h1HeadersToH2HeadersRemovesTeNamedByConnectionOutsideRequests() {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(CONNECTION, "TE , close");
+        headers.add(TE, TRAILERS);
+        assertThat(h1HeadersToH2Headers(headers, false).contains(TE), is(false));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] te={0}")
+    @ValueSource(strings = {"trailers", "TRAILERS", " \tTraILers \t", "trailers , gzip", "gzip,\ttrailers",
+            "gzip,  trailers", "gzip, trailers \t", ", \t, TraILers \t, ,", "gzip;foo=\"a,b\";q=0.5,\ttrailers",
+            "gzip;foo=\"a\\\\\", trailers", "trailers, trailers"})
+    void h1HeadersToH2HeadersKeepsTrailersInTeList(String te) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(TE, te);
+        assertThat(h1HeadersToH2Headers(headers, true).getAll(TE), contains(contentEqualTo(TRAILERS)));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] te={0}")
+    @ValueSource(strings = {"", " ,\t,", "compress", "gzip trailers", "xtrailers", "trailers;q=0.5",
+            "gzip;foo=\"a,trailers,b\"", "gzip;foo=\"a\\\",trailers,b\"", "gzip;foo=\"a,trailers", "gzip;foo=\"a\\"})
+    void h1HeadersToH2HeadersRequiresStandaloneTrailers(String te) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(TE, te);
+        assertThat(h1HeadersToH2Headers(headers, true).contains(TE), is(false));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] te={0}")
+    @ValueSource(strings = {"trailers", "gzip, trailers", "gzip"})
+    void h1HeadersToH2HeadersEmitsTrailersOnceAcrossTeFields(String te) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(TE, te);
+        headers.add(TE, "Trailers");
+        headers.add("unrelated", "keep");
+
+        Http2Headers converted = h1HeadersToH2Headers(headers, true);
+        assertThat(converted.getAll(TE), contains(contentEqualTo(TRAILERS)));
+        assertThat(converted.get("unrelated"), equalTo("keep"));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] te={0}")
+    @ValueSource(strings = {"trailers", "gzip, trailers", "foo;param=\"a,trailers,b\""})
+    void h1HeadersToH2HeadersRemovesTeOutsideRequests(String te) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(TE, te);
+        assertThat(h1HeadersToH2Headers(headers, false).contains(TE), is(false));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] connection={0}")
+    @ValueSource(strings = {"Connection, conn1", "cOnNeCtIoN \t, conn1"})
+    void h1HeadersToH2HeadersProcessesAllConnectionFieldsWhenConnectionNamesItself(String connection) {
+        HttpHeaders headers = H1_FACTORY.newHeaders();
+        headers.add(CONNECTION, connection);
+        headers.add(CONNECTION, "conn2");
+        headers.add("conn1", "one");
+        headers.add("conn2", "two");
+        headers.add("unrelated", "keep");
+
+        Http2Headers converted = h1HeadersToH2Headers(headers, true);
+        assertThat(converted.contains(CONNECTION), is(false));
+        assertThat(converted.contains("conn1"), is(false));
+        assertThat(converted.contains("conn2"), is(false));
+        assertThat(converted.get("unrelated"), equalTo("keep"));
+    }
 
     private static int bucketIndex(int hashCode) {
         return hashCode & (ARRAY_SIZE_HINT - 1);

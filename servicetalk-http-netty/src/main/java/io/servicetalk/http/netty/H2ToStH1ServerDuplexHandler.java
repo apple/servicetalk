@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019-2021, 2026 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -71,7 +71,7 @@ final class H2ToStH1ServerDuplexHandler extends AbstractH2DuplexHandler {
                 // Discard an "interim response" if it arrives after a "real response" is already sent.
                 return;
             }
-            Http2Headers h2Headers = h1HeadersToH2Headers(metaData.headers());
+            Http2Headers h2Headers = h1HeadersToH2Headers(metaData.headers(), false);
             h2Headers.status(metaData.status().codeAsCharSequence());
             writeMetaData(ctx, metaData, h2Headers, realResponse, promise);
         } else if (msg instanceof Buffer) {
