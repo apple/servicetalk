@@ -1,5 +1,5 @@
 /*
- * Copyright © 2023 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2023-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,6 +17,8 @@
 package io.servicetalk.opentelemetry.http;
 
 import io.servicetalk.buffer.api.CharSequences;
+import io.servicetalk.concurrent.api.AsyncContext;
+import io.servicetalk.http.api.HttpContextKeys;
 import io.servicetalk.http.api.HttpHeaders;
 import io.servicetalk.http.api.HttpRequestMetaData;
 import io.servicetalk.http.api.HttpResponseMetaData;
@@ -24,6 +26,7 @@ import io.servicetalk.transport.api.ConnectionInfo;
 import io.servicetalk.transport.api.DomainSocketAddress;
 import io.servicetalk.transport.api.HostAndPort;
 
+import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.instrumentation.api.semconv.http.HttpClientAttributesGetter;
 import io.opentelemetry.instrumentation.api.semconv.http.HttpCommonAttributesGetter;
 import io.opentelemetry.instrumentation.api.semconv.http.HttpServerAttributesGetter;
@@ -39,6 +42,7 @@ import java.util.Iterator;
 import java.util.List;
 import javax.annotation.Nullable;
 
+import static io.servicetalk.http.api.HttpContextKeys.HTTP_ROUTE;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
 import static java.util.Collections.unmodifiableList;
@@ -57,7 +61,22 @@ abstract class HttpAttributesGetter
     static final HttpServerAttributesGetter<RequestInfo, HttpResponseMetaData>
             SERVER_INSTANCE = new ServerGetter();
 
+    static final AttributeKey<String> HTTP_ROUTE_ATTRIBUTE = AttributeKey.stringKey("http.route");
+
     private HttpAttributesGetter() {}
+
+    /**
+     * Returns the route a router published for the request, if any: {@link HttpContextKeys#HTTP_ROUTE} in the request
+     * context, otherwise in {@link AsyncContext}.
+     */
+    @Nullable
+    static String route(final HttpRequestMetaData request) {
+        String route = request.context().get(HTTP_ROUTE);
+        if (route == null) {
+            route = AsyncContext.get(HTTP_ROUTE);
+        }
+        return route == null || route.isEmpty() ? null : route;
+    }
 
     @Override
     public final String getHttpRequestMethod(final RequestInfo requestInfo) {
@@ -255,6 +274,12 @@ abstract class HttpAttributesGetter
 
     private static final class ServerGetter extends HttpAttributesGetter
             implements HttpServerAttributesGetter<RequestInfo, HttpResponseMetaData> {
+
+        @Nullable
+        @Override
+        public String getHttpRoute(final RequestInfo requestInfo) {
+            return route(requestInfo.request());
+        }
 
         @Nullable
         @Override

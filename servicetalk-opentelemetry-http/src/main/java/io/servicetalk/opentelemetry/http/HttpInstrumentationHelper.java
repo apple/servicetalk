@@ -52,7 +52,7 @@ import static io.servicetalk.opentelemetry.http.AbstractOpenTelemetryFilter.with
 final class HttpInstrumentationHelper extends InstrumentationHelper {
 
     private static final SpanNameExtractor<RequestInfo> CLIENT_SPAN_NAME_EXTRACTOR = clientSpanNameExtractor();
-    private static final SpanNameExtractor<RequestInfo> SERVER_SPAN_NAME_EXTRACTOR =
+    static final SpanNameExtractor<RequestInfo> SERVER_SPAN_NAME_EXTRACTOR =
             HttpSpanNameExtractor.create(HttpAttributesGetter.SERVER_INSTANCE);
 
     private final Instrumenter<RequestInfo, HttpResponseMetaData> instrumenter;
@@ -103,6 +103,7 @@ final class HttpInstrumentationHelper extends InstrumentationHelper {
                 Instrumenter.builder(openTelemetry, INSTRUMENTATION_SCOPE_NAME, SERVER_SPAN_NAME_EXTRACTOR);
         serverInstrumenterBuilder.setSpanStatusExtractor(HttpSpanStatusExtractor.SERVER_INSTANCE);
 
+        serverInstrumenterBuilder.addAttributesExtractor(new RouteAtEndAttributesExtractor());
         serverInstrumenterBuilder
                 .addAttributesExtractor(HttpServerAttributesExtractor
                         .builder(HttpAttributesGetter.SERVER_INSTANCE)
@@ -147,6 +148,27 @@ final class HttpInstrumentationHelper extends InstrumentationHelper {
                 clientInstrumenterBuilder.buildClientInstrumenter(RequestHeadersPropagatorSetter.INSTANCE);
 
         return new HttpInstrumentationHelper(true, instrumenter);
+    }
+
+    /**
+     * Adds {@code http.route} for a route a router published while handling the request, after the span started.
+     */
+    private static final class RouteAtEndAttributesExtractor
+            implements AttributesExtractor<RequestInfo, HttpResponseMetaData> {
+
+        @Override
+        public void onStart(final AttributesBuilder attributes, final Context parentContext,
+                            final RequestInfo requestInfo) {
+        }
+
+        @Override
+        public void onEnd(final AttributesBuilder attributes, final Context context, final RequestInfo requestInfo,
+                          @Nullable final HttpResponseMetaData responseMetaData, @Nullable final Throwable error) {
+            final String route = HttpAttributesGetter.route(requestInfo.request());
+            if (route != null) {
+                attributes.put(HttpAttributesGetter.HTTP_ROUTE_ATTRIBUTE, route);
+            }
+        }
     }
 
     private static final class DeferredHttpClientAttributesExtractor implements

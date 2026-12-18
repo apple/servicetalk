@@ -1,5 +1,5 @@
 /*
- * Copyright © 2022-2023 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2022-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,6 +21,7 @@ import io.servicetalk.http.api.HttpResponseMetaData;
 import io.servicetalk.http.api.StreamingHttpResponse;
 import io.servicetalk.http.utils.AfterFinallyHttpOperator;
 
+import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.instrumentation.api.instrumenter.Instrumenter;
 
@@ -28,6 +29,7 @@ import javax.annotation.Nullable;
 
 final class HttpScopeTracker extends AbstractScopeTracker {
 
+    private final boolean isClient;
     private final Context context;
     private final RequestInfo requestInfo;
     private final Instrumenter<RequestInfo, HttpResponseMetaData> instrumenter;
@@ -37,6 +39,7 @@ final class HttpScopeTracker extends AbstractScopeTracker {
     private HttpScopeTracker(boolean isClient, Context context, RequestInfo requestInfo,
                              Instrumenter<RequestInfo, HttpResponseMetaData> instrumenter) {
         super(isClient);
+        this.isClient = isClient;
         this.context = context;
         this.requestInfo = requestInfo;
         this.instrumenter = instrumenter;
@@ -56,6 +59,10 @@ final class HttpScopeTracker extends AbstractScopeTracker {
 
     @Override
     void finishSpan(@Nullable Throwable error) {
+        if (!isClient && HttpAttributesGetter.route(requestInfo.request()) != null) {
+            Span.fromContext(context).updateName(
+                    HttpInstrumentationHelper.SERVER_SPAN_NAME_EXTRACTOR.extract(requestInfo));
+        }
         instrumenter.end(context, requestInfo, responseMetaData, error);
     }
 

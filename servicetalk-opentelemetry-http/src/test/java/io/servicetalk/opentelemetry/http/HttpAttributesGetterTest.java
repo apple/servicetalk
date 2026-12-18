@@ -15,6 +15,7 @@
  */
 package io.servicetalk.opentelemetry.http;
 
+import io.servicetalk.concurrent.api.AsyncContext;
 import io.servicetalk.http.api.DefaultHttpHeadersFactory;
 import io.servicetalk.http.api.DefaultStreamingHttpRequestResponseFactory;
 import io.servicetalk.http.api.HttpRequestMethod;
@@ -36,6 +37,7 @@ import java.util.Arrays;
 import java.util.stream.Stream;
 
 import static io.servicetalk.buffer.api.ReadOnlyBufferAllocators.DEFAULT_RO_ALLOCATOR;
+import static io.servicetalk.http.api.HttpContextKeys.HTTP_ROUTE;
 import static io.servicetalk.http.api.HttpHeaderNames.HOST;
 import static io.servicetalk.http.api.HttpProtocolVersion.HTTP_1_1;
 import static io.servicetalk.opentelemetry.http.HttpAttributesGetter.CLIENT_INSTANCE;
@@ -126,6 +128,41 @@ class HttpAttributesGetterTest {
         request.addHeader(HOST, "badservice"); // should be unused
         RequestInfo requestInfo = new RequestInfo(request, null, false);
         assertThat(CLIENT_INSTANCE.getUrlFull(requestInfo), equalTo(requestTarget));
+    }
+
+    @Test
+    void routeIsNullWhenNoneIsPublished() {
+        assertThat(HttpAttributesGetter.route(newRequest("/path")), nullValue());
+    }
+
+    @Test
+    void emptyRouteIsIgnored() {
+        StreamingHttpRequest request = newRequest("/path");
+        request.context().put(HTTP_ROUTE, "");
+        assertThat(HttpAttributesGetter.route(request), nullValue());
+    }
+
+    @Test
+    void routeFromAsyncContext() {
+        StreamingHttpRequest request = newRequest("/path");
+        AsyncContext.put(HTTP_ROUTE, "/async/{id}");
+        try {
+            assertThat(HttpAttributesGetter.route(request), equalTo("/async/{id}"));
+        } finally {
+            AsyncContext.remove(HTTP_ROUTE);
+        }
+    }
+
+    @Test
+    void requestContextRouteWinsOverAsyncContext() {
+        StreamingHttpRequest request = newRequest("/path");
+        request.context().put(HTTP_ROUTE, "/request/{id}");
+        AsyncContext.put(HTTP_ROUTE, "/async/{id}");
+        try {
+            assertThat(HttpAttributesGetter.route(request), equalTo("/request/{id}"));
+        } finally {
+            AsyncContext.remove(HTTP_ROUTE);
+        }
     }
 
     @Test
