@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -47,6 +47,14 @@ final class ServiceTalkRootPlugin extends ServiceTalkCorePlugin {
         return
       }
 
+      // IDE sync builds the workspace model without holding project locks. Resolving subprojects' javadoc
+      // classpaths during configuration is not allowed in that state on Gradle 9, so skip the task.
+      if (Boolean.getBoolean("idea.sync.active")) {
+        project.logger.lifecycle(
+            "Skipping 'javadocAll' task registration: build is running in IDE sync mode")
+        return
+      }
+
       def javadocAllTask = tasks.register("javadocAll", Javadoc) {
         description = "Consolidate sub-project's Javadoc into a single location"
         group = "documentation"
@@ -74,7 +82,8 @@ final class ServiceTalkRootPlugin extends ServiceTalkCorePlugin {
                 && !it.name.endsWith("-jackson3")
           }.each { prj ->
             prj.tasks.withType(Javadoc).findAll {it.name.equals("javadoc")}.each { javadocTask ->
-              // Use .from and .files to eagerly resolve during configuration phase
+              // Use .from and .files to eagerly resolve during configuration phase.
+              // IDE sync skips registering this aggregation above.
               aggregatedSources.from(javadocTask.source.files)
               aggregatedClasspath.from(javadocTask.classpath.files)
               // excludes/includes are Sets, safe to use +=
