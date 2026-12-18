@@ -18,6 +18,8 @@ package io.servicetalk.http.api;
 import io.servicetalk.utils.internal.IllegalCharacterException;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.servicetalk.buffer.api.CharSequences.newAsciiString;
 import static io.servicetalk.buffer.api.Matchers.contentEqualTo;
@@ -109,32 +111,29 @@ class DefaultHttpSetCookieTest {
                 "expected: TCHAR (any VCHAR except delimiters)"));
     }
 
-    @Test
-    void parseSetCookieEmptyExpiresAtEndIsEmpty() {
-        for (boolean validate : new boolean[] {true, false}) {
-            HttpSetCookie cookie = DefaultHttpSetCookie.parseSetCookie("foo=bar; Expires=", validate);
-            assertThat(cookie.expires(), contentEqualTo(""));
-            assertThat(cookie.value(), contentEqualTo("bar"));
-        }
+    @ParameterizedTest(name = "{displayName} [{index}]: validate={0}")
+    @ValueSource(booleans = {true, false})
+    void parseSetCookieEmptyExpiresAtEndIsEmpty(boolean validate) {
+        HttpSetCookie cookie = DefaultHttpSetCookie.parseSetCookie("foo=bar; Expires=", validate);
+        assertThat(cookie.expires(), contentEqualTo(""));
+        assertThat(cookie.value(), contentEqualTo("bar"));
     }
 
-    @Test
-    void parseSetCookieEmptySameSiteAtEndIsNull() {
-        for (boolean validate : new boolean[] {true, false}) {
-            HttpSetCookie cookie = DefaultHttpSetCookie.parseSetCookie("foo=bar; SameSite=", validate);
-            assertThat(cookie.sameSite(), is(nullValue()));
-            assertThat(cookie.value(), contentEqualTo("bar"));
-        }
+    @ParameterizedTest(name = "{displayName} [{index}]: validate={0}")
+    @ValueSource(booleans = {true, false})
+    void parseSetCookieEmptySameSiteAtEndIsNull(boolean validate) {
+        HttpSetCookie cookie = DefaultHttpSetCookie.parseSetCookie("foo=bar; SameSite=", validate);
+        assertThat(cookie.sameSite(), is(nullValue()));
+        assertThat(cookie.value(), contentEqualTo("bar"));
     }
 
-    @Test
-    void parseSetCookieEmptyMaxAgeAtEndThrowsAsBeforeSemicolon() {
-        for (boolean validate : new boolean[] {true, false}) {
-            assertThrows(NumberFormatException.class,
-                    () -> DefaultHttpSetCookie.parseSetCookie("foo=bar; Max-Age=; Path=/", validate));
-            assertThrows(NumberFormatException.class,
-                    () -> DefaultHttpSetCookie.parseSetCookie("foo=bar; Max-Age=", validate));
-        }
+    @ParameterizedTest(name = "{displayName} [{index}]: validate={0}")
+    @ValueSource(booleans = {true, false})
+    void parseSetCookieEmptyMaxAgeAtEndThrowsAsBeforeSemicolon(boolean validate) {
+        assertThrows(NumberFormatException.class,
+                () -> DefaultHttpSetCookie.parseSetCookie("foo=bar; Max-Age=; Path=/", validate));
+        assertThrows(NumberFormatException.class,
+                () -> DefaultHttpSetCookie.parseSetCookie("foo=bar; Max-Age=", validate));
     }
 
     @Test
@@ -142,7 +141,6 @@ class DefaultHttpSetCookieTest {
         HttpHeaders headers = DefaultHttpHeadersFactory.INSTANCE.newHeaders();
         headers.add("set-cookie", "session=abc; Path=/; Expires=");
         HttpSetCookie cookie = headers.getSetCookie("session");
-        assertThat(cookie, is(not(nullValue())));
         assertThat(cookie.path(), contentEqualTo("/"));
         assertThat(cookie.expires(), contentEqualTo(""));
     }
