@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019-2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -27,6 +27,7 @@ import io.servicetalk.transport.api.ExecutionContext;
 import io.servicetalk.transport.api.IoThreadFactory;
 import io.servicetalk.transport.api.LateConnectionAcceptor;
 import io.servicetalk.transport.api.ServerContext;
+import io.servicetalk.transport.api.TransportObserver;
 import io.servicetalk.transport.netty.internal.BuilderUtils;
 import io.servicetalk.transport.netty.internal.ChannelSet;
 import io.servicetalk.transport.netty.internal.EventLoopAwareNettyIoExecutor;
@@ -136,32 +137,7 @@ public final class TcpServerBinder {
 
         ChannelSet channelSet = new ChannelSet(
                 executionContext.executionStrategy().isCloseOffloaded() ? executionContext.executor() : immediate());
-        bs.handler(new ChannelInboundHandlerAdapter() {
-            @Override
-            public void channelRead(final ChannelHandlerContext ctx, final Object msg) {
-                // Verify that we do not leak pooled memory in the "accept" pipeline
-                if (msg instanceof ReferenceCounted) {
-                    try {
-                        throw new IllegalArgumentException("Unexpected ReferenceCounted msg in 'accept' pipeline: " +
-                                msg);
-                    } finally {
-                        ((ReferenceCounted) msg).release();
-                    }
-                }
-                if (msg instanceof Channel) {
-                    final Channel channel = (Channel) msg;
-                    if (!channel.isActive()) {
-                        channel.close();
-                        LOGGER.debug("Channel ({}) is accepted, but was already inactive", msg);
-                        return;
-                    } else if (!channelSet.addIfAbsent(channel)) {
-                        LOGGER.warn("Channel ({}) not added to ChannelSet", msg);
-                        return;
-                    }
-                }
-                ctx.fireChannelRead(msg);
-            }
-        });
+        bs.handler(acceptHandler(channelSet, config.transportObserver()));
         bs.childHandler(new io.netty.channel.ChannelInitializer<Channel>() {
             @Override
             protected void initChannel(final Channel channel) {
@@ -210,6 +186,41 @@ public final class TcpServerBinder {
                         subscriber.onError(cause);
                     }
                 });
+            }
+        };
+    }
+
+    static ChannelInboundHandlerAdapter acceptHandler(final ChannelSet channelSet, final TransportObserver observer) {
+        return new ChannelInboundHandlerAdapter() {
+            @Override
+            public void channelRead(final ChannelHandlerContext ctx, final Object msg) {
+                // Verify that we do not leak pooled memory in the "accept" pipeline
+                if (msg instanceof ReferenceCounted) {
+                    try {
+                        throw new IllegalArgumentException("Unexpected ReferenceCounted msg in 'accept' pipeline: " +
+                                msg);
+                    } finally {
+                        ((ReferenceCounted) msg).release();
+                    }
+                }
+                if (msg instanceof Channel) {
+                    final Channel channel = (Channel) msg;
+                    if (!channel.isActive()) {
+                        try {
+                            observer.onInactiveConnectionAccepted(fromNettyAddress(channel.localAddress()),
+                                    fromNettyAddress(channel.remoteAddress()));
+                        } finally {
+                            // The child has no event loop until ServerBootstrap registers it, so close() would fail.
+                            channel.unsafe().closeForcibly();
+                        }
+                        LOGGER.debug("Channel ({}) is accepted, but was already inactive", msg);
+                        return;
+                    } else if (!channelSet.addIfAbsent(channel)) {
+                        LOGGER.warn("Channel ({}) not added to ChannelSet", msg);
+                        return;
+                    }
+                }
+                ctx.fireChannelRead(msg);
             }
         };
     }
