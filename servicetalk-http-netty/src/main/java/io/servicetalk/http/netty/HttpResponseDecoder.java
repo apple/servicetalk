@@ -128,6 +128,10 @@ final class HttpResponseDecoder extends HttpObjectDecoder<HttpResponseMetaData> 
             throw new StacklessDecoderException("Invalid start-line: HTTP reason-phrase contains an illegal character",
                     cause);
         }
+        if (status.code() == SWITCHING_PROTOCOLS.code()) {
+            throw new StacklessDecoderException("Received 101 (Switching Protocols), but protocol upgrades are not " +
+                    "supported");
+        }
         return newResponseMetaData(version, status, headersFactory().newHeaders());
     }
 

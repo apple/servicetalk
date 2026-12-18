@@ -51,7 +51,6 @@ import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.PrematureChannelClosureException;
 import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.HttpExpectationFailedEvent;
-import io.netty.util.AsciiString;
 import io.netty.util.ByteProcessor;
 
 import java.util.Iterator;
@@ -78,10 +77,8 @@ import static io.servicetalk.http.api.HttpHeaderNames.SEC_WEBSOCKET_KEY2;
 import static io.servicetalk.http.api.HttpHeaderNames.SEC_WEBSOCKET_LOCATION;
 import static io.servicetalk.http.api.HttpHeaderNames.SEC_WEBSOCKET_ORIGIN;
 import static io.servicetalk.http.api.HttpHeaderNames.TRANSFER_ENCODING;
-import static io.servicetalk.http.api.HttpHeaderNames.UPGRADE;
 import static io.servicetalk.http.api.HttpHeaderValues.CHUNKED;
 import static io.servicetalk.http.api.HttpHeaderValues.CLOSE;
-import static io.servicetalk.http.api.HttpProtocolVersion.HTTP_1_0;
 import static io.servicetalk.http.api.HttpProtocolVersion.HTTP_1_1;
 import static io.servicetalk.http.api.HttpRequestMethod.GET;
 import static io.servicetalk.http.api.HttpResponseStatus.SWITCHING_PROTOCOLS;
@@ -194,8 +191,7 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
         READ_CHUNK_SIZE,
         READ_CHUNKED_CONTENT,
         READ_CHUNK_DELIMITER,
-        READ_CHUNK_FOOTER,
-        UPGRADED
+        READ_CHUNK_FOOTER
     }
 
     private State currentState = State.SKIP_CONTROL_CHARS;
@@ -506,20 +502,6 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
                 resetNow();
                 return;
             }
-            case UPGRADED: {
-                int readableBytes = buffer.readableBytes();
-                if (readableBytes > 0) {
-                    // Keep on consuming as otherwise we may trigger an DecoderException,
-                    // other handler will replace this codec with the upgraded protocol codec to
-                    // take the traffic over at some point then.
-                    // See https://github.com/netty/netty/issues/2173
-                    ByteBuf opaquePayload = buffer.readBytes(readableBytes);
-                    cumulationIndex = buffer.readerIndex();
-                    // TODO(scott): revisit how upgrades are going to be done. Do we use Netty buffers or not?
-                    ctx.fireChannelRead(opaquePayload);
-                }
-                break;
-            }
             default:
                 throw new Error();
         }
@@ -613,40 +595,17 @@ abstract class HttpObjectDecoder<T extends HttpMetaData> extends ByteToMessageDe
     protected abstract void onDataSeen();
 
     /**
-     * Returns true if the server switched to a different protocol than HTTP/1.0 or HTTP/1.1, e.g. HTTP/2 or Websocket.
-     * Returns false if the upgrade happened in a different layer, e.g. upgrade from HTTP/1.1 to HTTP/1.1 over TLS.
-     */
-    private static boolean isSwitchingToNonHttp1Protocol(final HttpResponseMetaData msg) {
-        if (msg.status().code() != SWITCHING_PROTOCOLS.code()) {
-            return false;
-        }
-        CharSequence newProtocol = msg.headers().get(UPGRADE);
-        return newProtocol == null ||
-                !AsciiString.contains(newProtocol, HTTP_1_0.toString()) &&
-                        !AsciiString.contains(newProtocol, HTTP_1_1.toString());
-    }
-
-    /**
      * Resets the state of the decoder to prepare it for parsing a new incoming message.
      * <p>
      * Subclasses that override this method have to invoke this implementation using {@code super} keyword.
      */
     protected void resetNow() {
-        T message = this.message;
         this.message = null;
         this.trailer = null;
         contentLength = Long.MIN_VALUE;
         parsingLine = 0;
         cumulationIndex = -1;
         currentHeadersBlockLength = 0;
-        if (!isDecodingRequest()) {
-            HttpResponseMetaData res = (HttpResponseMetaData) message;
-            if (res != null && isSwitchingToNonHttp1Protocol(res)) {
-                currentState = State.UPGRADED;
-                return;
-            }
-        }
-
         currentState = State.SKIP_CONTROL_CHARS;
         skippedControls = 0;
     }
