@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019, 2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -34,6 +34,8 @@ import io.netty.buffer.ByteBufAllocator;
 
 import java.nio.ByteBuffer;
 
+import static io.servicetalk.buffer.netty.UnreleasableDirectByteBuf.HAS_CLEANABLE_DIRECT_BUFFER;
+import static io.servicetalk.buffer.netty.UnreleasableDirectByteBuf.validateInitialCapacities;
 import static io.servicetalk.utils.internal.PlatformDependent.allocateMemory;
 import static io.servicetalk.utils.internal.PlatformDependent.freeMemory;
 import static io.servicetalk.utils.internal.PlatformDependent.newDirectBuffer;
@@ -43,12 +45,28 @@ import static io.servicetalk.utils.internal.ThrowableUtils.throwException;
 
 final class UnreleasableUnsafeNoZeroingDirectByteBuf extends UnreleasableUnsafeDirectByteBuf {
 
-    UnreleasableUnsafeNoZeroingDirectByteBuf(ByteBufAllocator alloc, int initialCapacity, int maxCapacity) {
+    private UnreleasableUnsafeNoZeroingDirectByteBuf(ByteBufAllocator alloc, int initialCapacity, int maxCapacity) {
         super(alloc, initialCapacity, maxCapacity);
     }
 
+    static UnreleasableUnsafeDirectByteBuf newNoZeroingInstance(ByteBufAllocator alloc, int initialCapacity,
+                                                                int maxCapacity) {
+        if (!HAS_CLEANABLE_DIRECT_BUFFER) {
+            return new UnreleasableUnsafeNoZeroingDirectByteBuf(alloc, initialCapacity, maxCapacity);
+        }
+        validateInitialCapacities(alloc, initialCapacity, maxCapacity);
+        ByteBuffer initialBuffer = allocateDirectNoZeroing(initialCapacity);
+        UnreleasableUnsafeDirectByteBuf buf = new Netty42(alloc, initialBuffer, maxCapacity);
+        buf.writerIndex(0);
+        return buf;
+    }
+
     @Override
-    protected ByteBuffer allocateDirect(final int initialCapacity) {
+    ByteBuffer newDirectByteBuffer(final int initialCapacity) {
+        return allocateDirectNoZeroing(initialCapacity);
+    }
+
+    private static ByteBuffer allocateDirectNoZeroing(final int initialCapacity) {
         // Calling malloc with capacity of 0 may return a null ptr or a memory address that can be used.
         // Just use 1 to make it safe to use in all cases:
         // See: http://pubs.opengroup.org/onlinepubs/009695399/functions/malloc.html
@@ -69,6 +87,19 @@ final class UnreleasableUnsafeNoZeroingDirectByteBuf extends UnreleasableUnsafeD
             freeMemory(memoryAddress);
             unreserveMemory(size, initialCapacity);
             return throwException(e);
+        }
+    }
+
+    // FIXME: 0.43 - remove after dropping support for Netty 4.1.x
+    private static final class Netty42 extends UnreleasableUnsafeDirectByteBuf.Netty42 {
+
+        Netty42(ByteBufAllocator alloc, ByteBuffer initialBuffer, int maxCapacity) {
+            super(alloc, initialBuffer, maxCapacity, true);
+        }
+
+        @Override
+        ByteBuffer newDirectByteBuffer(final int initialCapacity) {
+            return allocateDirectNoZeroing(initialCapacity);
         }
     }
 }
