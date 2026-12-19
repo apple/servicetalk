@@ -59,7 +59,10 @@ class UnreleasableDirectByteBuf extends UnpooledDirectByteBuf {
     }
 
     static UnreleasableDirectByteBuf newInstance(ByteBufAllocator alloc, int initialCapacity, int maxCapacity) {
-        if (!HAS_CLEANABLE_DIRECT_BUFFER) {
+        // Unaccounted buffers are only safe when replaced buffers can be freed eagerly on resize. Otherwise (for
+        // example JDK 24+ without Unsafe, where Netty uses CleanerJava24Linker or CleanerJava25) keep Netty's own
+        // allocation so resizes still reclaim intermediate buffers, as before this change.
+        if (!HAS_CLEANABLE_DIRECT_BUFFER || !canFreeDirectBuffer) {
             return new UnreleasableDirectByteBuf(alloc, initialCapacity, maxCapacity);
         }
         ByteBuffer initialBuffer = allocateInitialDirectBuffer(alloc, initialCapacity, maxCapacity);
@@ -69,7 +72,7 @@ class UnreleasableDirectByteBuf extends UnpooledDirectByteBuf {
     }
 
     static UnreleasableDirectByteBuf newInstance(ByteBufAllocator alloc, ByteBuffer initialBuffer, int maxCapacity) {
-        return HAS_CLEANABLE_DIRECT_BUFFER ?
+        return HAS_CLEANABLE_DIRECT_BUFFER && canFreeDirectBuffer ?
                 new Netty42(alloc, initialBuffer, maxCapacity, false) :
                 new UnreleasableDirectByteBuf(alloc, initialBuffer, maxCapacity);
     }
@@ -173,7 +176,11 @@ class UnreleasableDirectByteBuf extends UnpooledDirectByteBuf {
 
         @Override
         protected CleanableDirectBuffer allocateDirectBuffer(int initialCapacity) {
-            return new UnaccountedDirectBuffer(ByteBuffer.allocateDirect(initialCapacity));
+            // canFreeDirectBuffer can turn false at runtime (first unsupported free). From then on use Netty's
+            // allocation, which its cleaner can free on the next resize.
+            return canFreeDirectBuffer ?
+                    new UnaccountedDirectBuffer(ByteBuffer.allocateDirect(initialCapacity)) :
+                    super.allocateDirectBuffer(initialCapacity);
         }
 
         @Override
