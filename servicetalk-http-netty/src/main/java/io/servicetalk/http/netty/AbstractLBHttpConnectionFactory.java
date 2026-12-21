@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018-2023 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -40,7 +40,7 @@ import javax.annotation.Nullable;
 import static io.servicetalk.concurrent.api.AsyncCloseables.emptyAsyncCloseable;
 import static io.servicetalk.http.api.HttpProtocolVersion.HTTP_1_1;
 import static io.servicetalk.http.api.HttpProtocolVersion.HTTP_2_0;
-import static io.servicetalk.http.netty.H2ClientParentConnectionContext.DEFAULT_H2_MAX_CONCURRENCY_EVENT;
+import static io.servicetalk.http.netty.H2ClientParentConnectionContext.initialMaxConcurrency;
 import static io.servicetalk.transport.api.TransportObservers.asSafeObserver;
 import static java.util.Objects.requireNonNull;
 
@@ -144,7 +144,7 @@ abstract class AbstractLBHttpConnectionFactory<ResolvedAddress>
         final int initialConcurrency;
         if (protocol.major() == HTTP_2_0.major()) {
             assert config.h2Config() != null;
-            initialConcurrency = DEFAULT_H2_MAX_CONCURRENCY_EVENT.event();
+            initialConcurrency = initialMaxConcurrency(config.h2Config().localMaxConcurrentStreams());
         } else if (protocol.major() == HTTP_1_1.major()) {
             if (protocol.minor() >= HTTP_1_1.minor()) {
                 assert config.h1Config() != null;

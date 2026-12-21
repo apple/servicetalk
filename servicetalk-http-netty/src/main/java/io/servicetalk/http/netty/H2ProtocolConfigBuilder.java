@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019-2022 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -91,6 +91,7 @@ public final class H2ProtocolConfigBuilder {
     private KeepAlivePolicy keepAlivePolicy = disabled();
     private int flowControlQuantum = DEFAULT_FLOW_CONTROL_QUANTUM;
     private int flowControlIncrement = CONNECTION_STREAM_FLOW_CONTROL_INCREMENT;
+    private int localMaxConcurrentStreams = Integer.MAX_VALUE;
 
     H2ProtocolConfigBuilder() {
     }
@@ -188,13 +189,28 @@ public final class H2ProtocolConfigBuilder {
     }
 
     /**
+     * Sets the maximum number of concurrent streams a client opens on a connection. The effective limit is the lower
+     * of this value and the peer's
+     * <a href="https://datatracker.ietf.org/doc/html/rfc9113#section-6.5.2">SETTINGS_MAX_CONCURRENT_STREAMS</a>,
+     * taken as {@code 100} until the peer advertises one, so a value below the peer's spreads requests over more
+     * connections. Ignored by servers. Defaults to no limit beyond the peer's.
+     *
+     * @param localMaxConcurrentStreams the maximum number of concurrent streams a client opens on a connection.
+     * @return {@code this}
+     */
+    public H2ProtocolConfigBuilder localMaxConcurrentStreams(int localMaxConcurrentStreams) {
+        this.localMaxConcurrentStreams = ensurePositive(localMaxConcurrentStreams, "localMaxConcurrentStreams");
+        return this;
+    }
+
+    /**
      * Builds {@link H2ProtocolConfig}.
      *
      * @return {@link H2ProtocolConfig}
      */
     public H2ProtocolConfig build() {
         return new DefaultH2ProtocolConfig(h2Settings, headersFactory, headersSensitivityDetector, frameLoggerConfig,
-                keepAlivePolicy, flowControlQuantum, flowControlIncrement);
+                keepAlivePolicy, flowControlQuantum, flowControlIncrement, localMaxConcurrentStreams);
     }
 
     private static boolean endsWithIgnoreCase(final CharSequence name, final CharSequence suffix) {
@@ -212,6 +228,7 @@ public final class H2ProtocolConfigBuilder {
         private final KeepAlivePolicy keepAlivePolicy;
         private final int flowControlQuantum;
         private final int flowControlIncrement;
+        private final int localMaxConcurrentStreams;
 
         DefaultH2ProtocolConfig(final Http2Settings h2Settings,
                                 final HttpHeadersFactory headersFactory,
@@ -219,7 +236,8 @@ public final class H2ProtocolConfigBuilder {
                                 @Nullable final UserDataLoggerConfig frameLoggerConfig,
                                 final KeepAlivePolicy keepAlivePolicy,
                                 final int flowControlQuantum,
-                                final int flowControlIncrement) {
+                                final int flowControlIncrement,
+                                final int localMaxConcurrentStreams) {
             this.h2Settings = h2Settings;
             this.headersFactory = headersFactory;
             this.headersSensitivityDetector = headersSensitivityDetector;
@@ -227,6 +245,7 @@ public final class H2ProtocolConfigBuilder {
             this.keepAlivePolicy = keepAlivePolicy;
             this.flowControlQuantum = flowControlQuantum;
             this.flowControlIncrement = flowControlIncrement;
+            this.localMaxConcurrentStreams = localMaxConcurrentStreams;
         }
 
         @Override
@@ -266,6 +285,11 @@ public final class H2ProtocolConfigBuilder {
         }
 
         @Override
+        public int localMaxConcurrentStreams() {
+            return localMaxConcurrentStreams;
+        }
+
+        @Override
         public String toString() {
             return getClass().getSimpleName() +
                     "{alpnId=" + alpnId() +
@@ -276,6 +300,7 @@ public final class H2ProtocolConfigBuilder {
                     ", keepAlivePolicy=" + keepAlivePolicy +
                     ", flowControlQuantum=" + flowControlQuantum +
                     ", flowControlIncrement=" + flowControlIncrement +
+                    ", localMaxConcurrentStreams=" + localMaxConcurrentStreams +
                     ", h2Settings=" + h2Settings + '}';
         }
     }
