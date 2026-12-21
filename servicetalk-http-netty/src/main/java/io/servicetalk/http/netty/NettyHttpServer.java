@@ -401,6 +401,9 @@ final class NettyHttpServer {
                                 responseSent.set(true);
                             }
                             if (response.status().code() == SWITCHING_PROTOCOLS.code()) {
+                                LOGGER.warn("{} Service returned 101 (Switching Protocols) to a {} request, but " +
+                                        "protocol upgrades are not supported. Closing the {}.", connection,
+                                        requestMethod, HTTP_2_0.compareTo(protocol()) <= 0 ? "stream" : "connection");
                                 toSource(response.messageBody()).subscribe(CancelImmediatelySubscriber.INSTANCE);
                                 return Publisher.failed(new IllegalArgumentException(
                                         "Cannot send 101 (Switching Protocols), protocol upgrades are not supported"));
