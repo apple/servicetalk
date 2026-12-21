@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018, 2020 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018, 2020, 2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,12 +18,17 @@ package io.servicetalk.transport.netty.internal;
 import io.servicetalk.concurrent.PublisherSource.Subscriber;
 import io.servicetalk.concurrent.PublisherSource.Subscription;
 import io.servicetalk.concurrent.api.Publisher;
+import io.servicetalk.concurrent.internal.ConcurrentSubscription;
 import io.servicetalk.transport.api.ConnectionObserver.WriteObserver;
 import io.servicetalk.transport.netty.internal.FlushStrategy.WriteEventsListener;
 
 import io.netty.channel.Channel;
 import io.netty.util.concurrent.EventExecutor;
 
+import javax.annotation.Nullable;
+
+import static io.servicetalk.concurrent.internal.FlowControlUtils.addWithOverflowProtection;
+import static io.servicetalk.concurrent.internal.SubscriberUtils.isRequestNValid;
 import static io.servicetalk.utils.internal.ThrowableUtils.addSuppressed;
 import static java.util.Objects.requireNonNull;
 
@@ -61,6 +66,20 @@ final class Flush {
         private final WriteObserver observer;
         private final WriteEventsListener writeEventsListener;
         private volatile boolean enqueueFlush;
+        @Nullable
+        private FlushSubscription flushSubscription;
+        // Non-volatile thread confinement marker for same-thread re-entrant Subscription.request(n) inside onNext(t).
+        // Under Reactive Streams Rule 1.3 onNext calls are serialized; a thread only writes itself on entry and clears
+        // to the prior value (null on outermost exit) in finally. By JLS §17.4.5/§17.4.8, another thread can never
+        // observe onNextThread == Thread.currentThread(), so deferred* fields are strictly confined to the active
+        // onNext thread without volatile stores on the hot path.
+        @Nullable
+        private Thread onNextThread;
+        private boolean drainingRequests;
+        private volatile boolean terminated;
+        private long deferredRequestN;
+        private boolean hasDeferredInvalidRequest;
+        private long deferredInvalidRequestN;
 
         FlushSubscriber(FlushStrategy flushStrategy, Subscriber<? super T> subscriber, Channel channel,
                         WriteObserver observer) {
@@ -79,26 +98,15 @@ final class Flush {
 
         @Override
         public void onSubscribe(Subscription subscription) {
+            final FlushSubscription wrapped = new FlushSubscription(subscription);
+            this.flushSubscription = wrapped;
             try {
                 writeEventsListener.writeStarted();
             } finally {
                 // Any exceptions that occur will escape this method and bubble up to the Source. If this occurs the
                 // Subscription is considered cancelled and the Source should terminate this Subscriber with an onError.
                 // Before the exception propagates we must call onSubscribe so subscriber is ready for onError.
-                subscriber.onSubscribe(new Subscription() {
-                    @Override
-                    public void request(long n) {
-                        observer.requestedToWrite(n);
-                        subscription.request(n);
-                    }
-
-                    @Override
-                    public void cancel() {
-                        observer.writeCancelled();
-                        subscription.cancel();
-                        writeEventsListener.writeCancelled();
-                    }
-                });
+                subscriber.onSubscribe(wrapped);
             }
         }
 
@@ -114,12 +122,65 @@ final class Flush {
                 enqueueFlush = true;
             }
             observer.itemReceived(t);
-            subscriber.onNext(t);
-            writeEventsListener.itemWritten(t);
+            final Thread prevThread = onNextThread;
+            onNextThread = Thread.currentThread();
+            try {
+                subscriber.onNext(t);
+                writeEventsListener.itemWritten(t);
+            } catch (Throwable cause) {
+                deferredRequestN = 0;
+                hasDeferredInvalidRequest = false;
+                throw cause;
+            } finally {
+                onNextThread = prevThread;
+            }
+            if (prevThread == null) {
+                drainDeferredRequests();
+            }
+        }
+
+        private void deferRequest(final long n) {
+            if (isRequestNValid(n)) {
+                deferredRequestN = addWithOverflowProtection(deferredRequestN, n);
+            } else if (!hasDeferredInvalidRequest) {
+                hasDeferredInvalidRequest = true;
+                deferredInvalidRequestN = n;
+            }
+        }
+
+        private void drainDeferredRequests() {
+            if (drainingRequests || (deferredRequestN == 0 && !hasDeferredInvalidRequest)) {
+                return;
+            }
+            final FlushSubscription subscription = flushSubscription;
+            assert subscription != null;
+            drainingRequests = true;
+            try {
+                while (!terminated && !subscription.isCancelled()) {
+                    if (hasDeferredInvalidRequest) {
+                        final long invalidN = deferredInvalidRequestN;
+                        hasDeferredInvalidRequest = false;
+                        deferredRequestN = 0;
+                        subscription.requestDeferred(invalidN);
+                        return;
+                    }
+                    final long n = deferredRequestN;
+                    if (n == 0) {
+                        return;
+                    }
+                    deferredRequestN = 0;
+                    subscription.requestDeferred(n);
+                }
+            } finally {
+                deferredRequestN = 0;
+                hasDeferredInvalidRequest = false;
+                drainingRequests = false;
+            }
         }
 
         @Override
         public void onError(Throwable t) {
+            terminated = true;
             try {
                 writeEventsListener.writeTerminated();
             } catch (Throwable t1) {
@@ -130,6 +191,7 @@ final class Flush {
 
         @Override
         public void onComplete() {
+            terminated = true;
             try {
                 writeEventsListener.writeTerminated();
             } catch (Throwable t) {
@@ -137,6 +199,40 @@ final class Flush {
                 return;
             }
             subscriber.onComplete();
+        }
+
+        private final class FlushSubscription extends ConcurrentSubscription {
+            private volatile boolean cancelled;
+
+            FlushSubscription(final Subscription subscription) {
+                super(subscription);
+            }
+
+            @Override
+            public void request(final long n) {
+                observer.requestedToWrite(n);
+                if (onNextThread == Thread.currentThread()) {
+                    deferRequest(n);
+                } else {
+                    super.request(n);
+                }
+            }
+
+            void requestDeferred(final long n) {
+                super.request(n);
+            }
+
+            boolean isCancelled() {
+                return cancelled;
+            }
+
+            @Override
+            public void cancel() {
+                cancelled = true;
+                observer.writeCancelled();
+                super.cancel();
+                writeEventsListener.writeCancelled();
+            }
         }
     }
 }
