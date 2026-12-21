@@ -51,6 +51,7 @@ import static io.netty.handler.codec.http2.Http2Headers.PseudoHeaderName.STATUS;
 import static io.servicetalk.http.api.HttpProtocolVersion.HTTP_2_0;
 import static io.servicetalk.http.api.HttpRequestMethod.CONNECT;
 import static io.servicetalk.http.api.HttpResponseMetaDataFactory.newResponseMetaData;
+import static io.servicetalk.http.api.HttpResponseStatus.SWITCHING_PROTOCOLS;
 import static io.servicetalk.http.api.HttpResponseStatus.StatusClass.INFORMATIONAL_1XX;
 import static io.servicetalk.http.api.HttpResponseStatus.StatusClass.SUCCESSFUL_2XX;
 import static io.servicetalk.http.netty.H2ToStH1Utils.h1HeadersToH2Headers;
@@ -187,6 +188,11 @@ final class H2ToStH1ClientDuplexHandler extends AbstractH2DuplexHandler {
                     throw noStatus(ctx, streamId);
                 }
                 httpStatus = HttpResponseStatus.of(status);
+                if (httpStatus.code() == SWITCHING_PROTOCOLS.code()) {
+                    // RFC 9113 section 8.6
+                    throw protocolError(ctx, streamId, headersFrame.isEndStream(),
+                            "Received 101 (Switching Protocols), which HTTP/2 does not support");
+                }
                 boolean realResponse = !isInterim(httpStatus);
                 if (realResponse) {
                     // Don't notify CloseHandler if it's interim 100 (Continue) response

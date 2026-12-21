@@ -1,5 +1,5 @@
 /*
- * Copyright © 2025 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2025-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,6 +18,7 @@ package io.servicetalk.grpc.netty;
 import io.servicetalk.grpc.api.GrpcStatusCode;
 
 import static io.servicetalk.grpc.api.GrpcStatusCode.ALREADY_EXISTS;
+import static io.servicetalk.grpc.api.GrpcStatusCode.CANCELLED;
 import static io.servicetalk.grpc.api.GrpcStatusCode.DATA_LOSS;
 import static io.servicetalk.grpc.api.GrpcStatusCode.DEADLINE_EXCEEDED;
 import static io.servicetalk.grpc.api.GrpcStatusCode.FAILED_PRECONDITION;
@@ -40,6 +41,7 @@ import static io.servicetalk.http.api.HttpResponseStatus.PROXY_AUTHENTICATION_RE
 import static io.servicetalk.http.api.HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE;
 import static io.servicetalk.http.api.HttpResponseStatus.REQUEST_TIMEOUT;
 import static io.servicetalk.http.api.HttpResponseStatus.SERVICE_UNAVAILABLE;
+import static io.servicetalk.http.api.HttpResponseStatus.SWITCHING_PROTOCOLS;
 import static io.servicetalk.http.api.HttpResponseStatus.StatusClass.INFORMATIONAL_1XX;
 import static io.servicetalk.http.api.HttpResponseStatus.StatusClass.fromStatusCode;
 import static io.servicetalk.http.api.HttpResponseStatus.TOO_MANY_REQUESTS;
@@ -165,6 +167,11 @@ enum HttpToGrpcStatusVariant {
     }
 
     private static void assertInformational(int httpCode, int stCode, int grpcJavaCode) {
+        if (httpCode == SWITCHING_PROTOCOLS.code()) {
+            // The ServiceTalk test server refuses to send a 101 and resets the stream instead.
+            assertStatusesMatch(httpCode, stCode, grpcJavaCode, CANCELLED);
+            return;
+        }
         // grpc-java maps 1xx responses to error code INTERNAL, we currently map to UNKNOWN. The test
         // server isn't following the http protocol by returning only a 1xx response and each framework
         // catches this exception differently internally.
