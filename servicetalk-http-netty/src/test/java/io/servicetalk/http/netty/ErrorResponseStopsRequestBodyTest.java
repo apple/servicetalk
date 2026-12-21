@@ -23,7 +23,9 @@ import io.servicetalk.http.api.ReservedStreamingHttpConnection;
 import io.servicetalk.http.api.StreamingHttpClient;
 import io.servicetalk.http.api.StreamingHttpRequest;
 import io.servicetalk.http.api.StreamingHttpResponse;
+import io.servicetalk.transport.netty.internal.CloseHandler.CloseEventObservedException;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -33,8 +35,10 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
+import static io.servicetalk.concurrent.api.Publisher.from;
 import static io.servicetalk.concurrent.api.Publisher.range;
 import static io.servicetalk.concurrent.internal.TestTimeoutConstants.DEFAULT_TIMEOUT_SECONDS;
 import static io.servicetalk.http.api.HttpHeaderNames.CONTENT_LENGTH;
@@ -44,7 +48,9 @@ import static io.servicetalk.http.api.HttpHeaderValues.CHUNKED;
 import static io.servicetalk.http.api.HttpHeaderValues.CONTINUE;
 import static io.servicetalk.http.api.HttpResponseStatus.OK;
 import static io.servicetalk.http.api.HttpResponseStatus.PAYLOAD_TOO_LARGE;
+import static io.servicetalk.http.netty.HttpProtocolConfigs.h1;
 import static io.servicetalk.transport.netty.internal.AddressUtils.serverHostAndPort;
+import static io.servicetalk.transport.netty.internal.CloseHandler.CloseEvent.PROTOCOL_CLOSING_INBOUND;
 import static java.lang.Integer.toHexString;
 import static java.lang.String.valueOf;
 import static java.net.InetAddress.getLoopbackAddress;
@@ -52,8 +58,10 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.time.Duration.ofMillis;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * An HTTP/1.1 client stops sending a request payload body when the server rejects the request and closes the
@@ -189,6 +197,53 @@ class ErrorResponseStopsRequestBodyTest {
             assertThat(rejection.status(), is(PAYLOAD_TOO_LARGE));
             // Queued writes fail when the connection closes, which must not fail the response.
             rejection.toResponse().toFuture().get();
+            connection.onClose().toFuture().get();
+        }
+    }
+
+    @Test
+    void errorResponseToPipelinedRequestAbortsNextRequest() throws Exception {
+        try (ServerSocket server = newServerSocket();
+             StreamingHttpClient client = HttpClients.forSingleAddress(
+                     serverHostAndPort(server.getLocalSocketAddress()))
+                     .protocols(h1().maxPipelinedRequests(2).build())
+                     .buildStreaming();
+             ReservedStreamingHttpConnection connection = client.reserveConnection(client.get("/")).toFuture().get();
+             Socket socket = accept(server)) {
+            BufferAllocator alloc = connection.executionContext().bufferAllocator();
+            BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), US_ASCII));
+
+            Future<StreamingHttpResponse> first = connection.request(connection.post("/first")
+                    .setHeader(CONTENT_LENGTH, valueOf(CHUNK.length()))
+                    .payloadBody(from(alloc.fromAscii(CHUNK)))).toFuture();
+            TestPublisher<Buffer> secondPayload =
+                    new TestPublisher.Builder<Buffer>().disableAutoOnSubscribe().build();
+            TestSubscription secondSubscription = new TestSubscription();
+            Future<StreamingHttpResponse> second = connection.request(connection.post("/second")
+                    .setHeader(CONTENT_LENGTH, valueOf(CHUNK.length() * 2))
+                    .payloadBody(secondPayload)).toFuture();
+
+            assertThat(readHeaders(in), startsWith("POST /first "));
+            assertThat(readBody(in, CHUNK.length()), is(CHUNK));
+            assertThat(readHeaders(in), startsWith("POST /second "));
+            secondPayload.awaitSubscribed();
+            secondPayload.onSubscribe(secondSubscription);
+            secondSubscription.awaitRequestN(1);
+            secondPayload.onNext(alloc.fromAscii(CHUNK));
+            assertThat(readBody(in, CHUNK.length()), is(CHUNK));
+
+            // The first request is rejected while the body of the second one is being sent.
+            write(socket, "HTTP/1.1 413 Payload Too Large\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
+            StreamingHttpResponse rejection = first.get();
+            assertThat(rejection.status(), is(PAYLOAD_TOO_LARGE));
+            rejection.toResponse().toFuture().get();
+
+            // The close handler aborts the second write when it reads the closing response, before the rejection
+            // stops the payload body.
+            secondSubscription.awaitCancelled();
+            ExecutionException e = assertThrows(ExecutionException.class, second::get);
+            assertThat(e.getCause(), is(instanceOf(CloseEventObservedException.class)));
+            assertThat(((CloseEventObservedException) e.getCause()).event(), is(PROTOCOL_CLOSING_INBOUND));
             connection.onClose().toFuture().get();
         }
     }

@@ -466,6 +466,42 @@ class WriteStreamSubscriberTest extends AbstractWriteTest {
     }
 
     @Test
+    void clientTerminateSourceAfterSourceCompletedDoesNotWaitForWrites() {
+        when(demandEstimator.estimateRequestN(anyLong())).thenReturn(10L);
+        subscriber = new WriteStreamSubscriber(channel, demandEstimator, completableSubscriber, closeHandler,
+                NoopWriteObserver.INSTANCE, identity(), true, __ -> false);
+        subscriber.onSubscribe(subscription);
+        write("Hello1");
+
+        // The source completes while a write is in flight, so the write waits for it.
+        subscriber.onComplete();
+        verify(completableSubscriber).onSubscribe(any());
+        verify(completableSubscriber, never()).onComplete();
+
+        // Stopping the source completes the write without waiting, a failure of the in-flight write is ignored.
+        subscriber.terminateSource();
+        verify(completableSubscriber).onComplete();
+        channel.close();
+        verifyNoMoreInteractions(completableSubscriber);
+    }
+
+    @Test
+    void clientSourceCompletedFailsWhenChannelClosesWithWritesInFlight() {
+        when(demandEstimator.estimateRequestN(anyLong())).thenReturn(10L);
+        subscriber = new WriteStreamSubscriber(channel, demandEstimator, completableSubscriber, closeHandler,
+                NoopWriteObserver.INSTANCE, identity(), true, __ -> false);
+        subscriber.onSubscribe(subscription);
+        write("Hello1");
+        subscriber.onComplete();
+
+        // Without terminateSource(), the in-flight write fails when the channel closes.
+        channel.close();
+        verify(completableSubscriber).onSubscribe(any());
+        verify(completableSubscriber).onError(any());
+        verifyNoMoreInteractions(completableSubscriber);
+    }
+
+    @Test
     void clientTerminateSourceBeforeFirstWriteIsNoop() {
         subscriber = new WriteStreamSubscriber(channel, demandEstimator, completableSubscriber, closeHandler,
                 NoopWriteObserver.INSTANCE, identity(), true, __ -> false);
