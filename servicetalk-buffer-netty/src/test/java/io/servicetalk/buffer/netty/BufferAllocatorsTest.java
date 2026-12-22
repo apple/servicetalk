@@ -43,14 +43,17 @@ import static java.util.Arrays.asList;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.lessThan;
+import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
@@ -403,52 +406,126 @@ class BufferAllocatorsTest {
     void directBufferResizeReclaimsIntermediateBuffers() {
         // Support is detected by the first free, so trigger one before checking it.
         UnreleasableDirectByteBuf.tryFreeDirect(ByteBuffer.allocateDirect(1));
-        assumeTrue(UnreleasableDirectByteBuf.canFreeDirectBuffer(),
+        boolean canFree = UnreleasableDirectByteBuf.canFreeDirectBuffer();
+        boolean usesArena = UnreleasableDirectByteBuf.HAS_CLEANABLE_DIRECT_BUFFER
+                && UnaccountedDirectBuffer.usesSharedArenaForResize();
+        assumeTrue(canFree || usesArena,
                 "Platform does not support eager direct ByteBuffer freeing");
         BufferPoolMXBean directPool = findDirectBufferPool();
         assumeTrue(directPool != null, "JVM does not expose direct BufferPoolMXBean");
         ByteBufAllocator alloc = (ByteBufAllocator) PREFER_DIRECT_ALLOCATOR;
         long nettyBefore = PlatformDependent.usedDirectMemory();
 
-        assertResizeReclaimsIntermediateMemory(directPool,
+        assertResizeReclaimsIntermediateMemory(directPool, usesArena,
                 BufferUtils.toByteBuf(DEFAULT_ALLOCATOR.newBuffer(64 * 1024, true)));
-        assertResizeReclaimsIntermediateMemory(directPool,
+        assertResizeReclaimsIntermediateMemory(directPool, usesArena,
                 UnreleasableDirectByteBuf.newInstance(alloc, 64 * 1024, Integer.MAX_VALUE));
         if (PlatformDependent.hasUnsafe()) {
-            assertResizeReclaimsIntermediateMemory(directPool,
+            assertResizeReclaimsIntermediateMemory(directPool, usesArena,
                     UnreleasableUnsafeDirectByteBuf.newInstance(alloc, 64 * 1024, Integer.MAX_VALUE));
         }
         if (io.servicetalk.utils.internal.PlatformDependent.useDirectBufferWithoutZeroing()) {
-            assertResizeReclaimsIntermediateMemory(directPool,
+            assertResizeReclaimsIntermediateMemory(directPool, usesArena,
                     UnreleasableUnsafeNoZeroingDirectByteBuf.newNoZeroingInstance(alloc, 64 * 1024,
                             Integer.MAX_VALUE));
         }
 
-        // Also verify the initial allocated buffer itself is freed on the first resize (4 MiB -> 8 MiB).
-        assertInitialBufferReclaimedOnFirstResize(directPool,
-                UnreleasableDirectByteBuf.newInstance(alloc, 4 * 1024 * 1024, 16 * 1024 * 1024));
-        if (PlatformDependent.hasUnsafe()) {
+        if (canFree) {
+            // Also verify the initial allocated buffer itself is freed on the first resize (4 MiB -> 8 MiB).
             assertInitialBufferReclaimedOnFirstResize(directPool,
-                    UnreleasableUnsafeDirectByteBuf.newInstance(alloc, 4 * 1024 * 1024, 16 * 1024 * 1024));
-        }
-        if (io.servicetalk.utils.internal.PlatformDependent.useDirectBufferWithoutZeroing()) {
-            assertInitialBufferReclaimedOnFirstResize(directPool,
-                    UnreleasableUnsafeNoZeroingDirectByteBuf.newNoZeroingInstance(alloc, 4 * 1024 * 1024,
-                            16 * 1024 * 1024));
+                    UnreleasableDirectByteBuf.newInstance(alloc, 4 * 1024 * 1024, 16 * 1024 * 1024));
+            if (PlatformDependent.hasUnsafe()) {
+                assertInitialBufferReclaimedOnFirstResize(directPool,
+                        UnreleasableUnsafeDirectByteBuf.newInstance(alloc, 4 * 1024 * 1024, 16 * 1024 * 1024));
+            }
+            if (io.servicetalk.utils.internal.PlatformDependent.useDirectBufferWithoutZeroing()) {
+                assertInitialBufferReclaimedOnFirstResize(directPool,
+                        UnreleasableUnsafeNoZeroingDirectByteBuf.newNoZeroingInstance(alloc, 4 * 1024 * 1024,
+                                16 * 1024 * 1024));
+            }
         }
 
         assertThat(PlatformDependent.usedDirectMemory(), is(nettyBefore));
     }
 
-    private static void assertResizeReclaimsIntermediateMemory(BufferPoolMXBean directPool, ByteBuf buf) {
+    @Test
+    void sharedArenaResizedBufferReclaimedOnGcWhileSliceKeepsItAlive() throws Exception {
+        assumeTrue(UnreleasableDirectByteBuf.HAS_CLEANABLE_DIRECT_BUFFER
+                && UnaccountedDirectBuffer.usesSharedArenaForResize(),
+                "Shared Arena resize reclamation not active on this platform");
+        assumeFalse(ManagementFactory.getRuntimeMXBean().getInputArguments().contains("-XX:+DisableExplicitGC"),
+                "Test requires explicit GC to verify Cleaner reclamation");
+        long nettyBefore = PlatformDependent.usedDirectMemory();
+        final int resizedBytes = 2 * 1024 * 1024;
+        final int shrunkBytes = 512 * 1024;
+
+        // First verify eager reservation reclamation on shrink and capacity(0) without GC.
+        Buffer eagerBuf = DEFAULT_ALLOCATOR.newBuffer(64 * 1024, true);
+        ByteBuf eagerByteBuf = BufferUtils.toByteBuf(eagerBuf);
+        long beforeEager = UnaccountedDirectBuffer.reservedArenaMemory();
+        eagerByteBuf.capacity(resizedBytes);
+        assertThat(UnaccountedDirectBuffer.reservedArenaMemory() - beforeEager, is((long) resizedBytes));
+        eagerByteBuf.capacity(shrunkBytes);
+        assertThat(UnaccountedDirectBuffer.reservedArenaMemory() - beforeEager, is((long) shrunkBytes));
+        eagerByteBuf.capacity(0);
+        assertThat(UnaccountedDirectBuffer.reservedArenaMemory(), is(beforeEager));
+
+        // Now verify slice(), duplicate(), and asReadOnlyBuffer() keep the Arena alive while reachable,
+        // and that GC + Cleaner reclaims the Arena once all views are dropped.
+        Buffer buffer = DEFAULT_ALLOCATOR.newBuffer(64 * 1024, true);
+        buffer.writeInt(0xCAFEBABE);
+        BufferUtils.toByteBuf(buffer).capacity(resizedBytes);
+        long reservedWhileHeld = UnaccountedDirectBuffer.reservedArenaMemory();
+        assertThat(reservedWhileHeld, greaterThanOrEqualTo((long) resizedBytes));
+        assertThat(PlatformDependent.usedDirectMemory(), is(nettyBefore));
+
+        ByteBuffer nio = buffer.toNioBuffer();
+        ByteBuffer slice = nio.slice();
+        ByteBuffer duplicate = nio.duplicate();
+        ByteBuffer readOnly = nio.asReadOnlyBuffer();
+        nio = null;
+        buffer = null;
+        for (int i = 0; i < 3; i++) {
+            System.gc();
+            Thread.sleep(20);
+        }
+        assertThat(slice.getInt(0), is(0xCAFEBABE));
+        assertThat(duplicate.getInt(0), is(0xCAFEBABE));
+        assertThat(readOnly.getInt(0), is(0xCAFEBABE));
+        assertThat(UnaccountedDirectBuffer.reservedArenaMemory(), greaterThanOrEqualTo((long) resizedBytes));
+
+        slice = null;
+        duplicate = null;
+        for (int i = 0; i < 3; i++) {
+            System.gc();
+            Thread.sleep(20);
+        }
+        assertThat(readOnly.getInt(0), is(0xCAFEBABE));
+        assertThat(UnaccountedDirectBuffer.reservedArenaMemory(), greaterThanOrEqualTo((long) resizedBytes));
+
+        readOnly = null;
+        long expectedAfterDrop = reservedWhileHeld - resizedBytes;
+        for (int i = 0; i < 20 && UnaccountedDirectBuffer.reservedArenaMemory() > expectedAfterDrop; i++) {
+            System.gc();
+            Thread.sleep(50);
+        }
+        assertThat(UnaccountedDirectBuffer.reservedArenaMemory(), lessThanOrEqualTo(expectedAfterDrop));
+        assertThat(PlatformDependent.usedDirectMemory(), is(nettyBefore));
+    }
+
+    private static void assertResizeReclaimsIntermediateMemory(
+            BufferPoolMXBean directPool, boolean usesArena, ByteBuf buf) {
         try {
             byte[] chunk = new byte[64 * 1024];
-            long before = directPool.getMemoryUsed();
+            long before = directPool.getMemoryUsed()
+                    + (usesArena ? UnaccountedDirectBuffer.reservedArenaMemory() : 0L);
             // 80 * 64 KiB = 5 MiB written -> resizes 64K -> 128K -> ... -> 4M -> 8M (~8 MiB abandoned + 8 MiB live).
             for (int i = 0; i < 80; ++i) {
                 buf.writeBytes(chunk);
             }
-            long delta = directPool.getMemoryUsed() - before;
+            long after = directPool.getMemoryUsed()
+                    + (usesArena ? UnaccountedDirectBuffer.reservedArenaMemory() : 0L);
+            long delta = after - before;
             assertThat(buf.capacity(), is(8 * 1024 * 1024));
             // If intermediate buffers were not freed eagerly, delta would be ~16 MiB (8 MiB live + ~8 MiB abandoned).
             assertThat(delta, is(lessThan(11L * 1024 * 1024)));

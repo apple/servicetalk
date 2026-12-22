@@ -21,4 +21,10 @@
     <Method name="buffer"/>
     <Bug pattern="EI_EXPOSE_REP"/>
   </Match>
+  <!-- Mirrors java.nio.Bits.reserveMemory: triggers GC on Arena reservation exhaustion before throwing OOM -->
+  <Match>
+    <Class name="io.servicetalk.buffer.netty.UnaccountedDirectBuffer$SharedArenaSupport"/>
+    <Method name="reserveMemory"/>
+    <Bug pattern="DM_GC"/>
+  </Match>
 </FindBugsFilter>
