@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019, 2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -284,6 +284,12 @@ class HttpProtocolConfigTest {
         assertThat(configured, is(sameInstance(custom)));
         assertFalse(configured.test("authorization", "Bearer abc"));
         assertFalse(configured.test("cookie", "sid=1"));
+    }
+
+    @Test
+    void h2MaxConcurrentOutgoingStreamsMustBePositive() {
+        assertThrows(IllegalArgumentException.class, () -> h2().maxConcurrentOutgoingStreams(0));
+        assertThrows(IllegalArgumentException.class, () -> h2().maxConcurrentOutgoingStreams(-1));
     }
 
     private static BiPredicate<CharSequence, CharSequence> bothCharSequenceTypes(

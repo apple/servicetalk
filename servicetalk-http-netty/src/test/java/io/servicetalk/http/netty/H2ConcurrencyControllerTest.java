@@ -56,6 +56,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.net.InetSocketAddress;
@@ -85,6 +86,7 @@ import static io.servicetalk.http.netty.BuilderUtils.newClientBuilder;
 import static io.servicetalk.http.netty.H2PriorKnowledgeFeatureParityTest.EchoHttp2Handler;
 import static io.servicetalk.http.netty.H2PriorKnowledgeFeatureParityTest.bindH2Server;
 import static io.servicetalk.http.netty.HttpProtocol.HTTP_2;
+import static io.servicetalk.http.netty.HttpProtocolConfigs.h2;
 import static io.servicetalk.transport.api.HostAndPort.of;
 import static io.servicetalk.transport.netty.internal.CloseUtils.safeSync;
 import static io.servicetalk.transport.netty.internal.NettyIoExecutors.createIoExecutor;
@@ -94,6 +96,7 @@ import static java.util.Arrays.asList;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
@@ -148,7 +151,10 @@ class H2ConcurrencyControllerTest {
                 }
             }
         },
-        parentPipeline -> serverParentChannel.set(parentPipeline.channel()),
+        parentPipeline -> {
+            serverConnections.incrementAndGet();
+            serverParentChannel.set(parentPipeline.channel());
+        },
         h2Builder -> {
             h2Builder.initialSettings().maxConcurrentStreams(maxConcurrentStreams);
             return h2Builder;
@@ -224,6 +230,51 @@ class H2ConcurrencyControllerTest {
                 }
                 assertThat(exceptions, is(empty()));
             }
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}]: max={0} peer={1}")
+    @CsvSource({"2, 10", "10, 2", "5, 5", "200, 300"})
+    void maxConcurrentOutgoingStreamsCapsPeerLimit(int maxConcurrentOutgoingStreams, long peerMaxConcurrentStreams)
+            throws Exception {
+        alwaysEcho.set(true);
+        setUp(peerMaxConcurrentStreams);
+        assertThat(serverAddress, is(notNullValue()));
+        try (HttpClient client = newClientBuilder(serverAddress, CLIENT_CTX, HTTP_2)
+                .protocols(h2().maxConcurrentOutgoingStreams(maxConcurrentOutgoingStreams).build())
+                .build()) {
+            BlockingQueue<Integer> maxConcurrentStreams = new LinkedBlockingDeque<>();
+            try (ReservedHttpConnection connection = client.reserveConnection(client.get("/")).map(conn -> {
+                conn.transportEventStream(MAX_CONCURRENCY_NO_OFFLOADING)
+                        .forEach(event -> maxConcurrentStreams.add(event.event()));
+                return conn;
+            }).toFuture().get()) {
+                int expected = (int) Math.min(maxConcurrentOutgoingStreams, peerMaxConcurrentStreams);
+                awaitMaxConcurrentStreamsSettingsUpdate(connection, maxConcurrentStreams, expected);
+                List<Integer> later = new ArrayList<>();
+                maxConcurrentStreams.drainTo(later);
+                assertThat(later, everyItem(is(expected)));
+            }
+        }
+    }
+
+    @Test
+    void maxConcurrentOutgoingStreamsSpreadsRequestsOverConnections() throws Exception {
+        setUp(100);
+        assertThat(serverAddress, is(notNullValue()));
+        List<Cancellable> heldRequests = new ArrayList<>();
+        try (HttpClient client = newClientBuilder(serverAddress, CLIENT_CTX, HTTP_2)
+                .protocols(h2().maxConcurrentOutgoingStreams(2).build())
+                .build()) {
+            // The server answers only the first request, which syncs the peer's settings.
+            assertThat(client.request(client.get("/")).toFuture().get().status(), is(OK));
+            for (int i = 0; i < N_ITERATIONS; i++) {
+                heldRequests.add(client.request(client.get("/" + i)).subscribe(__ -> { }));
+                latches[i].await();
+            }
+            assertThat(serverConnections.get(), is(2));
+        } finally {
+            heldRequests.forEach(Cancellable::cancel);
         }
     }
 

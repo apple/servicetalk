@@ -104,9 +104,6 @@ import static java.util.Objects.requireNonNull;
 
 final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
 
-    static final ConsumableEvent<Integer> DEFAULT_H2_MAX_CONCURRENCY_EVENT =
-            new IgnoreConsumedEvent<>(SMALLEST_MAX_CONCURRENT_STREAMS);
-
     private H2ClientParentConnectionContext(Channel channel, HttpExecutionContext executionContext,
                                             FlushStrategy flushStrategy, long idleTimeoutMs,
                                             @Nullable final SslConfig sslConfig, @Nullable final SSLSession sslSession,
@@ -115,6 +112,11 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
     }
 
     interface H2ClientParentConnection extends FilterableStreamingHttpConnection, NettyConnectionContext {
+    }
+
+    // Until the peer's SETTINGS arrive, assume the minimum the HTTP/2 spec recommends peers allow.
+    static int initialMaxConcurrency(int maxConcurrentOutgoingStreams) {
+        return min(SMALLEST_MAX_CONCURRENT_STREAMS, maxConcurrentOutgoingStreams);
     }
 
     static Single<H2ClientParentConnection> initChannel(Channel channel, HttpExecutionContext executionContext,
@@ -154,7 +156,7 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                     parentChannelInitializer = new DefaultH2ClientParentConnection(connection, subscriber,
                             delayedCancellable, shouldWaitForSslHandshake(sslSession, sslConfig),
                             allowDropTrailersReadFromTransport, config.headersFactory(), reqRespFactory, observer,
-                            payloadSizeLimiter, expectContinueTimeout);
+                            payloadSizeLimiter, expectContinueTimeout, config.maxConcurrentOutgoingStreams());
                 } catch (Throwable cause) {
                     ChannelCloseUtils.close(channel, cause);
                     deliverErrorFromSource(subscriber, cause);
@@ -188,6 +190,7 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
         private final boolean allowDropTrailersReadFromTransport;
         private final LongConsumer payloadSizeLimiter;
         private final Duration expectContinueTimeout;
+        private final int maxConcurrentOutgoingStreams;
         @Nullable
         private Subscriber<? super H2ClientParentConnection> subscriber;
         private MultiplexedObserver multiplexedObserver = NoopMultiplexedObserver.INSTANCE;
@@ -206,7 +209,8 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                                         StreamingHttpRequestResponseFactory reqRespFactory,
                                         ConnectionObserver observer,
                                         LongConsumer payloadSizeLimiter,
-                                        Duration expectContinueTimeout) {
+                                        Duration expectContinueTimeout,
+                                        int maxConcurrentOutgoingStreams) {
             super(connection, delayedCancellable, waitForSslHandshake, observer);
             this.subscriber = requireNonNull(subscriber);
             this.headersFactory = requireNonNull(headersFactory);
@@ -214,8 +218,9 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
             this.allowDropTrailersReadFromTransport = allowDropTrailersReadFromTransport;
             this.payloadSizeLimiter = payloadSizeLimiter;
             this.expectContinueTimeout = expectContinueTimeout;
-            // Set maxConcurrency to the initial value recommended by the HTTP/2 spec
-            maxConcurrencyProcessor.onNext(DEFAULT_H2_MAX_CONCURRENCY_EVENT);
+            this.maxConcurrentOutgoingStreams = maxConcurrentOutgoingStreams;
+            maxConcurrencyProcessor.onNext(
+                    new IgnoreConsumedEvent<>(initialMaxConcurrency(maxConcurrentOutgoingStreams)));
             bs = new Http2StreamChannelBootstrap(connection.channel());
             h2Connection = connection.channel().pipeline().get(Http2FrameCodec.class).connection();
             maxConcurrencyPublisher = fromSource(maxConcurrencyProcessor)
@@ -257,8 +262,9 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                 return true;
             }
 
+            // Emitted even when the cap leaves the value unchanged: acking these SETTINGS waits on its consumption.
             maxConcurrencyProcessor.onNext(new MaxConcurrencyConsumableEvent(
-                    (int) min(maxConcurrentStreams, Integer.MAX_VALUE), ctx.channel()));
+                    (int) min(maxConcurrentStreams, maxConcurrentOutgoingStreams), ctx.channel()));
             return false;
         }
 

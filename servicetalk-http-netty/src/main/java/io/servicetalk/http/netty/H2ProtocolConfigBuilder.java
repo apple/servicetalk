@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019-2022 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -91,6 +91,7 @@ public final class H2ProtocolConfigBuilder {
     private KeepAlivePolicy keepAlivePolicy = disabled();
     private int flowControlQuantum = DEFAULT_FLOW_CONTROL_QUANTUM;
     private int flowControlIncrement = CONNECTION_STREAM_FLOW_CONTROL_INCREMENT;
+    private int maxConcurrentOutgoingStreams = Integer.MAX_VALUE;
 
     H2ProtocolConfigBuilder() {
     }
@@ -188,13 +189,32 @@ public final class H2ProtocolConfigBuilder {
     }
 
     /**
+     * Sets the maximum number of concurrent streams this endpoint opens on a connection.
+     * <p>
+     * The effective limit is the lower of this value and the peer's
+     * <a href="https://datatracker.ietf.org/doc/html/rfc9113#section-6.5.2">SETTINGS_MAX_CONCURRENT_STREAMS</a>,
+     * taken as {@code 100} until the peer advertises one. Defaults to no limit beyond the peer's.
+     * <p>
+     * A client opens a stream for each request, so requests beyond this limit need another connection. A server opens
+     * streams only for server push, which is currently not supported, so servers ignore this value.
+     *
+     * @param maxConcurrentOutgoingStreams the maximum number of concurrent streams this endpoint opens on a connection.
+     * @return {@code this}
+     */
+    public H2ProtocolConfigBuilder maxConcurrentOutgoingStreams(int maxConcurrentOutgoingStreams) {
+        this.maxConcurrentOutgoingStreams =
+                ensurePositive(maxConcurrentOutgoingStreams, "maxConcurrentOutgoingStreams");
+        return this;
+    }
+
+    /**
      * Builds {@link H2ProtocolConfig}.
      *
      * @return {@link H2ProtocolConfig}
      */
     public H2ProtocolConfig build() {
         return new DefaultH2ProtocolConfig(h2Settings, headersFactory, headersSensitivityDetector, frameLoggerConfig,
-                keepAlivePolicy, flowControlQuantum, flowControlIncrement);
+                keepAlivePolicy, flowControlQuantum, flowControlIncrement, maxConcurrentOutgoingStreams);
     }
 
     private static boolean endsWithIgnoreCase(final CharSequence name, final CharSequence suffix) {
@@ -212,6 +232,7 @@ public final class H2ProtocolConfigBuilder {
         private final KeepAlivePolicy keepAlivePolicy;
         private final int flowControlQuantum;
         private final int flowControlIncrement;
+        private final int maxConcurrentOutgoingStreams;
 
         DefaultH2ProtocolConfig(final Http2Settings h2Settings,
                                 final HttpHeadersFactory headersFactory,
@@ -219,7 +240,8 @@ public final class H2ProtocolConfigBuilder {
                                 @Nullable final UserDataLoggerConfig frameLoggerConfig,
                                 final KeepAlivePolicy keepAlivePolicy,
                                 final int flowControlQuantum,
-                                final int flowControlIncrement) {
+                                final int flowControlIncrement,
+                                final int maxConcurrentOutgoingStreams) {
             this.h2Settings = h2Settings;
             this.headersFactory = headersFactory;
             this.headersSensitivityDetector = headersSensitivityDetector;
@@ -227,6 +249,7 @@ public final class H2ProtocolConfigBuilder {
             this.keepAlivePolicy = keepAlivePolicy;
             this.flowControlQuantum = flowControlQuantum;
             this.flowControlIncrement = flowControlIncrement;
+            this.maxConcurrentOutgoingStreams = maxConcurrentOutgoingStreams;
         }
 
         @Override
@@ -266,6 +289,11 @@ public final class H2ProtocolConfigBuilder {
         }
 
         @Override
+        public int maxConcurrentOutgoingStreams() {
+            return maxConcurrentOutgoingStreams;
+        }
+
+        @Override
         public String toString() {
             return getClass().getSimpleName() +
                     "{alpnId=" + alpnId() +
@@ -276,6 +304,7 @@ public final class H2ProtocolConfigBuilder {
                     ", keepAlivePolicy=" + keepAlivePolicy +
                     ", flowControlQuantum=" + flowControlQuantum +
                     ", flowControlIncrement=" + flowControlIncrement +
+                    ", maxConcurrentOutgoingStreams=" + maxConcurrentOutgoingStreams +
                     ", h2Settings=" + h2Settings + '}';
         }
     }

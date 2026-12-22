@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -97,6 +97,23 @@ public interface H2ProtocolConfig extends HttpProtocolConfig {
     default int flowControlWindowIncrement() {   // FIXME: 0.43 - consider removing default impl
         throw new UnsupportedOperationException("H2ProtocolConfig#flowControlWindowIncrement() is not supported by " +
                 getClass());
+    }
+
+    /**
+     * The maximum number of concurrent streams this endpoint opens on a connection.
+     * <p>
+     * The effective limit is the lower of this value and the peer's
+     * <a href="https://datatracker.ietf.org/doc/html/rfc9113#section-6.5.2">SETTINGS_MAX_CONCURRENT_STREAMS</a>,
+     * taken as {@code 100} until the peer advertises one. Unlike the {@code SETTINGS_MAX_CONCURRENT_STREAMS} in
+     * {@link #initialSettings()}, which limits streams the peer opens, this value limits streams this endpoint opens.
+     * <p>
+     * A client opens a stream for each request, so requests beyond this limit need another connection. A server opens
+     * streams only for server push, which is currently not supported, so servers ignore this value.
+     *
+     * @return the maximum number of concurrent streams this endpoint opens on a connection.
+     */
+    default int maxConcurrentOutgoingStreams() {
+        return Integer.MAX_VALUE;
     }
 
     /**
