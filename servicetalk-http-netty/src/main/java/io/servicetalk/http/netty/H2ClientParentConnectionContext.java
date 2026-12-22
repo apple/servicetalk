@@ -115,8 +115,8 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
     }
 
     // Until the peer's SETTINGS arrive, assume the minimum the HTTP/2 spec recommends peers allow.
-    static int initialMaxConcurrency(int localMaxConcurrentStreams) {
-        return min(SMALLEST_MAX_CONCURRENT_STREAMS, localMaxConcurrentStreams);
+    static int initialMaxConcurrency(int maxConcurrentOutgoingStreams) {
+        return min(SMALLEST_MAX_CONCURRENT_STREAMS, maxConcurrentOutgoingStreams);
     }
 
     static Single<H2ClientParentConnection> initChannel(Channel channel, HttpExecutionContext executionContext,
@@ -156,7 +156,7 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                     parentChannelInitializer = new DefaultH2ClientParentConnection(connection, subscriber,
                             delayedCancellable, shouldWaitForSslHandshake(sslSession, sslConfig),
                             allowDropTrailersReadFromTransport, config.headersFactory(), reqRespFactory, observer,
-                            payloadSizeLimiter, expectContinueTimeout, config.localMaxConcurrentStreams());
+                            payloadSizeLimiter, expectContinueTimeout, config.maxConcurrentOutgoingStreams());
                 } catch (Throwable cause) {
                     ChannelCloseUtils.close(channel, cause);
                     deliverErrorFromSource(subscriber, cause);
@@ -190,7 +190,7 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
         private final boolean allowDropTrailersReadFromTransport;
         private final LongConsumer payloadSizeLimiter;
         private final Duration expectContinueTimeout;
-        private final int localMaxConcurrentStreams;
+        private final int maxConcurrentOutgoingStreams;
         @Nullable
         private Subscriber<? super H2ClientParentConnection> subscriber;
         private MultiplexedObserver multiplexedObserver = NoopMultiplexedObserver.INSTANCE;
@@ -210,7 +210,7 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
                                         ConnectionObserver observer,
                                         LongConsumer payloadSizeLimiter,
                                         Duration expectContinueTimeout,
-                                        int localMaxConcurrentStreams) {
+                                        int maxConcurrentOutgoingStreams) {
             super(connection, delayedCancellable, waitForSslHandshake, observer);
             this.subscriber = requireNonNull(subscriber);
             this.headersFactory = requireNonNull(headersFactory);
@@ -218,8 +218,9 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
             this.allowDropTrailersReadFromTransport = allowDropTrailersReadFromTransport;
             this.payloadSizeLimiter = payloadSizeLimiter;
             this.expectContinueTimeout = expectContinueTimeout;
-            this.localMaxConcurrentStreams = localMaxConcurrentStreams;
-            maxConcurrencyProcessor.onNext(new IgnoreConsumedEvent<>(initialMaxConcurrency(localMaxConcurrentStreams)));
+            this.maxConcurrentOutgoingStreams = maxConcurrentOutgoingStreams;
+            maxConcurrencyProcessor.onNext(
+                    new IgnoreConsumedEvent<>(initialMaxConcurrency(maxConcurrentOutgoingStreams)));
             bs = new Http2StreamChannelBootstrap(connection.channel());
             h2Connection = connection.channel().pipeline().get(Http2FrameCodec.class).connection();
             maxConcurrencyPublisher = fromSource(maxConcurrencyProcessor)
@@ -263,7 +264,7 @@ final class H2ClientParentConnectionContext extends H2ParentConnectionContext {
 
             // Emitted even when the cap leaves the value unchanged: acking these SETTINGS waits on its consumption.
             maxConcurrencyProcessor.onNext(new MaxConcurrencyConsumableEvent(
-                    (int) min(maxConcurrentStreams, localMaxConcurrentStreams), ctx.channel()));
+                    (int) min(maxConcurrentStreams, maxConcurrentOutgoingStreams), ctx.channel()));
             return false;
         }
 

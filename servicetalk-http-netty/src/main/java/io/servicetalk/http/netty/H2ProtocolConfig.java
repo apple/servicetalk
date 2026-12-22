@@ -100,14 +100,19 @@ public interface H2ProtocolConfig extends HttpProtocolConfig {
     }
 
     /**
-     * The maximum number of concurrent streams a client opens on a connection. The effective limit is the lower of
-     * this value and the peer's
+     * The maximum number of concurrent streams this endpoint opens on a connection.
+     * <p>
+     * The effective limit is the lower of this value and the peer's
      * <a href="https://datatracker.ietf.org/doc/html/rfc9113#section-6.5.2">SETTINGS_MAX_CONCURRENT_STREAMS</a>,
-     * taken as {@code 100} until the peer advertises one. Ignored by servers.
+     * taken as {@code 100} until the peer advertises one. Unlike the {@code SETTINGS_MAX_CONCURRENT_STREAMS} in
+     * {@link #initialSettings()}, which limits streams the peer opens, this value limits streams this endpoint opens.
+     * <p>
+     * A client opens a stream for each request, so requests beyond this limit need another connection. A server opens
+     * streams only for server push, which is currently not supported, so servers ignore this value.
      *
-     * @return the maximum number of concurrent streams a client opens on a connection.
+     * @return the maximum number of concurrent streams this endpoint opens on a connection.
      */
-    default int localMaxConcurrentStreams() {
+    default int maxConcurrentOutgoingStreams() {
         return Integer.MAX_VALUE;
     }
 

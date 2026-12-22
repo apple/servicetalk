@@ -144,7 +144,7 @@ abstract class AbstractLBHttpConnectionFactory<ResolvedAddress>
         final int initialConcurrency;
         if (protocol.major() == HTTP_2_0.major()) {
             assert config.h2Config() != null;
-            initialConcurrency = initialMaxConcurrency(config.h2Config().localMaxConcurrentStreams());
+            initialConcurrency = initialMaxConcurrency(config.h2Config().maxConcurrentOutgoingStreams());
         } else if (protocol.major() == HTTP_1_1.major()) {
             if (protocol.minor() >= HTTP_1_1.minor()) {
                 assert config.h1Config() != null;

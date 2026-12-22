@@ -233,15 +233,15 @@ class H2ConcurrencyControllerTest {
         }
     }
 
-    @ParameterizedTest(name = "{displayName} [{index}]: local={0} peer={1}")
+    @ParameterizedTest(name = "{displayName} [{index}]: max={0} peer={1}")
     @CsvSource({"2, 10", "10, 2", "5, 5", "200, 300"})
-    void localMaxConcurrentStreamsCapsPeerLimit(int localMaxConcurrentStreams, long peerMaxConcurrentStreams)
+    void maxConcurrentOutgoingStreamsCapsPeerLimit(int maxConcurrentOutgoingStreams, long peerMaxConcurrentStreams)
             throws Exception {
         alwaysEcho.set(true);
         setUp(peerMaxConcurrentStreams);
         assertThat(serverAddress, is(notNullValue()));
         try (HttpClient client = newClientBuilder(serverAddress, CLIENT_CTX, HTTP_2)
-                .protocols(h2().localMaxConcurrentStreams(localMaxConcurrentStreams).build())
+                .protocols(h2().maxConcurrentOutgoingStreams(maxConcurrentOutgoingStreams).build())
                 .build()) {
             BlockingQueue<Integer> maxConcurrentStreams = new LinkedBlockingDeque<>();
             try (ReservedHttpConnection connection = client.reserveConnection(client.get("/")).map(conn -> {
@@ -249,7 +249,7 @@ class H2ConcurrencyControllerTest {
                         .forEach(event -> maxConcurrentStreams.add(event.event()));
                 return conn;
             }).toFuture().get()) {
-                int expected = (int) Math.min(localMaxConcurrentStreams, peerMaxConcurrentStreams);
+                int expected = (int) Math.min(maxConcurrentOutgoingStreams, peerMaxConcurrentStreams);
                 awaitMaxConcurrentStreamsSettingsUpdate(connection, maxConcurrentStreams, expected);
                 List<Integer> later = new ArrayList<>();
                 maxConcurrentStreams.drainTo(later);
@@ -259,12 +259,12 @@ class H2ConcurrencyControllerTest {
     }
 
     @Test
-    void localMaxConcurrentStreamsSpreadsRequestsOverConnections() throws Exception {
+    void maxConcurrentOutgoingStreamsSpreadsRequestsOverConnections() throws Exception {
         setUp(100);
         assertThat(serverAddress, is(notNullValue()));
         List<Cancellable> heldRequests = new ArrayList<>();
         try (HttpClient client = newClientBuilder(serverAddress, CLIENT_CTX, HTTP_2)
-                .protocols(h2().localMaxConcurrentStreams(2).build())
+                .protocols(h2().maxConcurrentOutgoingStreams(2).build())
                 .build()) {
             // The server answers only the first request, which syncs the peer's settings.
             assertThat(client.request(client.get("/")).toFuture().get().status(), is(OK));

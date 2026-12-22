@@ -287,9 +287,9 @@ class HttpProtocolConfigTest {
     }
 
     @Test
-    void h2LocalMaxConcurrentStreamsMustBePositive() {
-        assertThrows(IllegalArgumentException.class, () -> h2().localMaxConcurrentStreams(0));
-        assertThrows(IllegalArgumentException.class, () -> h2().localMaxConcurrentStreams(-1));
+    void h2MaxConcurrentOutgoingStreamsMustBePositive() {
+        assertThrows(IllegalArgumentException.class, () -> h2().maxConcurrentOutgoingStreams(0));
+        assertThrows(IllegalArgumentException.class, () -> h2().maxConcurrentOutgoingStreams(-1));
     }
 
     private static BiPredicate<CharSequence, CharSequence> bothCharSequenceTypes(
