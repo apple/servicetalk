@@ -65,7 +65,7 @@ final class ServiceTalkLibraryPlugin extends ServiceTalkCorePlugin {
       pluginManager.apply("java-library")
 
       java {
-        // No toolchain configuration here - main compilation uses Gradle daemon JDK (JDK 17 in CI)
+        // No toolchain configuration here - main compilation uses Gradle daemon JDK (.java-version in CI)
         // Test compilation/execution uses TEST_JAVA_VERSION if set
         // Bytecode compatibility - produce JDK 8 compatible bytecode by default
         sourceCompatibility = TARGET_VERSION
