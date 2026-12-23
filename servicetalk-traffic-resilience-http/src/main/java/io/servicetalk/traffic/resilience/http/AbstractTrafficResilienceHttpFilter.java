@@ -1,5 +1,5 @@
 /*
- * Copyright © 2024 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2024-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -437,9 +437,14 @@ abstract class AbstractTrafficResilienceHttpFilter implements HttpExecutionStrat
     private void onError(final Throwable throwable, @Nullable final CircuitBreaker breaker,
                          final long startTimeNs, final Ticket ticket) {
         try {
-            if (breaker != null && !CAPACITY_REJECTION.equals(throwable)) {
-                // Capacity rejections should not count towards circuit-breaker stats
-                breaker.onError(nanoTime() - startTimeNs, NANOSECONDS, throwable);
+            if (breaker != null) {
+                if (CAPACITY_REJECTION.equals(throwable)) {
+                    // Capacity rejections should not count towards circuit-breaker stats, but the permit has to be
+                    // returned, otherwise a half-open breaker runs out of permits and never leaves that state.
+                    breaker.ignorePermit();
+                } else {
+                    breaker.onError(nanoTime() - startTimeNs, NANOSECONDS, throwable);
+                }
             }
         } finally {
             onErrorTicketTerminal.accept(ticket, throwable);
