@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static io.servicetalk.concurrent.internal.DeliberateException.DELIBERATE_EXCEPTION;
 import static io.servicetalk.transport.api.TransportObservers.asSafeObserver;
 import static io.servicetalk.transport.api.TransportObservers.combine;
 import static io.servicetalk.transport.api.TransportObservers.unpack;
@@ -27,9 +28,23 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.sameInstance;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 class TransportObserversTest {
+
+    @Test
+    void combinedObserverReportsInactiveConnectionEvenIfFirstThrows() {
+        TransportObserver first = mock(TransportObserver.class);
+        TransportObserver second = mock(TransportObserver.class);
+        doThrow(DELIBERATE_EXCEPTION).when(first).onInactiveConnectionAccepted("local", "remote");
+
+        combine(first, second).onInactiveConnectionAccepted("local", "remote");
+
+        verify(first).onInactiveConnectionAccepted("local", "remote");
+        verify(second).onInactiveConnectionAccepted("local", "remote");
+    }
 
     @Test
     void unpackSingleObserver() {

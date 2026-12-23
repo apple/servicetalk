@@ -1,5 +1,5 @@
 /*
- * Copyright © 2020 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2020-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -63,6 +63,13 @@ final class CatchAllTransportObserver implements TransportObserver {
     public ConnectionObserver onNewConnection(@Nullable final Object localAddress, final Object remoteAddress) {
         return safeReport(() -> observer.onNewConnection(localAddress, remoteAddress), observer, "new connection",
                 CatchAllConnectionObserver::new, NoopConnectionObserver.INSTANCE);
+    }
+
+    @Override
+    public void onInactiveConnectionAccepted(@Nullable final Object localAddress,
+                                             @Nullable final Object remoteAddress) {
+        safeReport(() -> observer.onInactiveConnectionAccepted(localAddress, remoteAddress), observer,
+                "inactive connection accepted");
     }
 
     private static final class CatchAllConnectionObserver implements ConnectionObserver {
