@@ -4,15 +4,17 @@ Guidance for changes under `.github/`, in addition to the root `AGENTS.md`.
 
 ## Verify workflow changes
 
-Run both from the repository root before you claim a change is finished:
+Run these from the repository root before you claim a change is finished:
 
 ```shell
 actionlint                    # workflow syntax, expressions, and shell in `run:` steps
+zizmor .github/workflows      # security issues in workflows
 shellcheck scripts/<name>.sh  # scripts that workflows call, if you change them
 ```
 
-`actionlint` runs `shellcheck` on `run:` steps when it is installed, so
-install both (`brew install actionlint shellcheck`). A clean run prints nothing.
+`actionlint` runs `shellcheck` on `run:` steps when it is installed. Install
+all three with `brew install actionlint shellcheck zizmor`. A clean run
+reports no findings.
 
 ## Conventions
 
@@ -27,3 +29,7 @@ install both (`brew install actionlint shellcheck`). A clean run prints nothing.
   (`uses: owner/action@<sha> # v1.2.3`). Dependabot keeps them up to date.
 - The `ci-prb.yml` and `ci-prb-reports.yml` matrices must stay in sync: the
   reports job finds test results by matrix values.
+- Set `persist-credentials: false` on every `actions/checkout`. No workflow
+  needs the token after checkout.
+- Don't enable caching in jobs that publish (`ci-release.yml`,
+  `ci-snapshot.yml`). Other jobs can write that cache.

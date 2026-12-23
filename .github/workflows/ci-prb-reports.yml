@@ -2,7 +2,8 @@ name: PR Builder Reports
 permissions:
   contents: read
 on:
-  workflow_run:
+  # Safe: the job below only consumes runs from this repository.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [ "PR Builder" ]
     types:
       - completed
