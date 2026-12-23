@@ -1,5 +1,5 @@
 /*
- * Copyright © 2024 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2024-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,6 +19,7 @@ import io.servicetalk.capacity.limiter.api.CapacityLimiter;
 import io.servicetalk.capacity.limiter.api.CapacityLimiter.Ticket;
 import io.servicetalk.capacity.limiter.api.CapacityLimiters;
 import io.servicetalk.capacity.limiter.api.RequestDroppedException;
+import io.servicetalk.circuit.breaker.api.CircuitBreaker;
 import io.servicetalk.concurrent.api.Publisher;
 import io.servicetalk.concurrent.api.Single;
 import io.servicetalk.concurrent.api.test.StepVerifiers;
@@ -193,6 +194,34 @@ class TrafficResilienceHttpClientFilterTest {
         verify(ticket).failed(DELIBERATE_EXCEPTION);
         verify(ticket, atLeastOnce()).state();
         verifyNoMoreInteractions(limiter, ticket);
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] dryRun={0}")
+    @ValueSource(booleans = {true, false})
+    void peerRejectionReturnsBreakerPermit(boolean dryRun) {
+        CircuitBreaker breaker = mock(CircuitBreaker.class);
+        when(breaker.tryAcquirePermit()).thenReturn(true);
+
+        TrafficResilienceHttpClientFilter filter =
+                new TrafficResilienceHttpClientFilter.Builder(() -> CapacityLimiters.fixedCapacity(1).build())
+                        .rejectionPolicy(ofRejection(resp -> TOO_MANY_REQUESTS.equals(resp.status())))
+                        .circuitBreakerPartitions(() -> __ -> breaker)
+                        .dryRun(dryRun)
+                        .build();
+
+        FilterableStreamingHttpClient client = mock(FilterableStreamingHttpClient.class);
+        when(client.request(any())).thenReturn(Single.succeeded(REQ_RES_FACTORY.newResponse(TOO_MANY_REQUESTS)));
+
+        Single<HttpResponse> response = filter.create(client).request(newRequest())
+                .flatMap(StreamingHttpResponse::toResponse);
+        if (dryRun) {
+            StepVerifiers.create(response).expectSuccessConsumed(__ -> { }).verify();
+        } else {
+            StepVerifiers.create(response).expectError(RequestDroppedException.class).verify();
+        }
+        verify(breaker).tryAcquirePermit();
+        verify(breaker).ignorePermit();
+        verifyNoMoreInteractions(breaker);
     }
 
     @Test
