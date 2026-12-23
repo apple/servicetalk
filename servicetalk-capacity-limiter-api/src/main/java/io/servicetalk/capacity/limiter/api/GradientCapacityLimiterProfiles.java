@@ -1,5 +1,5 @@
 /*
- * Copyright © 2024 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2024-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,6 +21,7 @@ import java.time.Duration;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static io.servicetalk.capacity.limiter.api.GradientCapacityLimiterUtils.blastRadius;
 import static io.servicetalk.capacity.limiter.api.GradientCapacityLimiterUtils.occupancyFactor;
@@ -51,15 +52,14 @@ final class GradientCapacityLimiterProfiles {
     static final BiFunction<Double, Double, Double> DEFAULT_HEADROOM = (__, ___) -> 0.0;
     static final BiFunction<Double, Double, Double> GREEDY_HEADROOM = (grad, limit) -> Math.sqrt(grad * limit);
     static final Duration MIN_SAMPLING_DURATION = Duration.ofMillis(50);
-    static final LatencyTracker SHORT_LATENCY_CALMER_TRACKER = new EMA(Duration.ofMillis(500).toNanos());
-    static final LatencyTracker LONG_LATENCY_CALMER_TRACKER = new EMA(ofSeconds(1).toNanos());
     static final BiFunction<Double, Double, Float> CALMER_RATIO =
             (tracker, calmer) -> calmer < (tracker / 2) ? .90f : -1f;
-    static final LatencyTracker DEFAULT_SHORT_LATENCY_TRACKER = new LatencyTracker.LastSample();
-    static final LatencyTracker SHORT_LATENCY_TRACKER = new EMA(ofSeconds(10).toNanos(),
-            SHORT_LATENCY_CALMER_TRACKER, CALMER_RATIO);
-    static final LatencyTracker DEFAULT_LONG_LATENCY_TRACKER = new EMA(ofMinutes(10).toNanos(),
-            LONG_LATENCY_CALMER_TRACKER, CALMER_RATIO);
+    // Trackers are stateful and guarded by the lock of the limiter that uses them, never share an instance.
+    static final Supplier<LatencyTracker> DEFAULT_SHORT_LATENCY_TRACKER = LatencyTracker.LastSample::new;
+    static final Supplier<LatencyTracker> SHORT_LATENCY_TRACKER = () -> new EMA(ofSeconds(10).toNanos(),
+            new EMA(Duration.ofMillis(500).toNanos()), CALMER_RATIO);
+    static final Supplier<LatencyTracker> DEFAULT_LONG_LATENCY_TRACKER = () -> new EMA(ofMinutes(10).toNanos(),
+            new EMA(ofSeconds(1).toNanos()), CALMER_RATIO);
 
     private GradientCapacityLimiterProfiles() {
         // No instances
@@ -76,7 +76,7 @@ final class GradientCapacityLimiterProfiles {
         return builder ->
                 builder.minGradient(DEFAULT_MIN_GRADIENT)
                         .maxGradient(DEFAULT_MAX_GRADIENT)
-                        .shortLatencyTracker(new LatencyTracker.LastSample())
+                        .shortLatencyTracker(DEFAULT_SHORT_LATENCY_TRACKER)
                         .headroom(DEFAULT_HEADROOM);
     }
 
