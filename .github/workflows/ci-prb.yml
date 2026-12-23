@@ -20,43 +20,56 @@ jobs:
     needs: gradle-wrapper-validation
     name: JDK ${{ matrix.java }} ${{ matrix.os_label }}
     runs-on: ${{ matrix.os }}
+    env:
+      TEST_JAVA_VERSION: ${{ matrix.java }}
     strategy:
       matrix:
         java: [ 8, 11, 17, 21, 25 ]
         os: [ ubuntu-latest ]
         os_label: [ ubuntu ]
         include:
-          - java: 11
+          # One-off jobs run on the default JDK. A check below verifies that java matches .java-version.
+          - java: 17
+            default_java: true
             os: [self-hosted, macos, general]
             os_label: macos
           # FIXME: 0.43 - remove after dropping support for Netty 4.1.x
           # Verify that ServiceTalk remains compatible with the latest Netty 4.1.x release at runtime.
           # The range keeps resolution on releases.
-          - java: 11
+          - java: 17
+            default_java: true
             os: ubuntu-latest
             os_label: ubuntu-netty-4.1
             netty: '[4.1,4.2)'
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up JDK ${{ matrix.java }} and JDK 17
+      - name: Set Default JDK Version
+        run: echo "DEFAULT_JAVA_VERSION=$(tr -d '[:space:]' < .java-version)" >> "$GITHUB_ENV"
+      - name: Verify Default JDK Matrix Entry
+        if: matrix.default_java
+        run: |
+          if [ "$TEST_JAVA_VERSION" != "$DEFAULT_JAVA_VERSION" ]; then
+            echo "::error::Set java to $DEFAULT_JAVA_VERSION (from .java-version) in ci-prb.yml and ci-prb-reports.yml"
+            exit 1
+          fi
+      - name: Set up JDK ${{ env.TEST_JAVA_VERSION }} and JDK ${{ env.DEFAULT_JAVA_VERSION }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: |
-            ${{ matrix.java }}
-            17
+            ${{ env.TEST_JAVA_VERSION }}
+            ${{ env.DEFAULT_JAVA_VERSION }}
           distribution: 'zulu'
           cache: 'gradle'
       - name: Print JDK Versions
         run: |
-          echo "Gradle will run on JDK 17:"
+          echo "Gradle will run on JDK $DEFAULT_JAVA_VERSION:"
           java -version
-          echo "Tests will run on JDK ${{ matrix.java }}:"
-          if [ -d "$JAVA_HOME_${{ matrix.java }}_${{ runner.arch }}" ]; then
-            "$JAVA_HOME_${{ matrix.java }}_${{ runner.arch }}/bin/java" -version
+          echo "Tests will run on JDK $TEST_JAVA_VERSION:"
+          test_java_home="JAVA_HOME_${TEST_JAVA_VERSION}_${{ runner.arch }}"
+          if [ -d "${!test_java_home}" ]; then
+            "${!test_java_home}/bin/java" -version
           fi
-      - name: Set Test Java Version
-        run: echo "TEST_JAVA_VERSION=${{ matrix.java }}" >> "$GITHUB_ENV"
       - name: Set Test Netty Version
         if: matrix.netty != ''
         run: echo "ORG_GRADLE_PROJECT_testNettyVersion=${{ matrix.netty }}" >> "$GITHUB_ENV"

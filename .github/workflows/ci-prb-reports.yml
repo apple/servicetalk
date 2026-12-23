@@ -25,11 +25,11 @@ jobs:
         os: [ ubuntu-latest ]
         os_label: [ ubuntu ]
         include:
-          - java: 11
+          - java: 17
             os: [self-hosted, macos, general]
             os_label: macos
           # FIXME: 0.43 - remove after dropping support for Netty 4.1.x
-          - java: 11
+          - java: 17
             os: ubuntu-latest
             os_label: ubuntu-netty-4.1
             netty: '4.1.+'
