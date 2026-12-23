@@ -1,5 +1,5 @@
 /*
- * Copyright © 2024 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2024-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -67,6 +67,7 @@ interface LatencyTracker {
         @Nullable
         private final BiFunction<Double, Double, Float> calmRatio;
 
+        private boolean initialized;
         private double ewma;
         private long lastTimeNanos;
 
@@ -110,6 +111,14 @@ interface LatencyTracker {
                     lastTimeNanos = timestampNs;
                     return ewma;
                 }
+            }
+
+            if (!initialized) {
+                // There is no history to weigh against, and the origin of the time source is arbitrary.
+                initialized = true;
+                ewma = latency;
+                lastTimeNanos = timestampNs;
+                return ewma;
             }
 
             final double tmp = (timestampNs - lastTimeNanos) * invTau;
