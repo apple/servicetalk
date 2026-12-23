@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019-2021, 2026 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -33,9 +33,7 @@ import io.servicetalk.http.api.Http2Exception;
 import io.servicetalk.http.api.HttpCookiePair;
 import io.servicetalk.http.api.HttpExecutionStrategy;
 import io.servicetalk.http.api.HttpHeaders;
-import io.servicetalk.http.api.HttpHeadersFactory;
 import io.servicetalk.http.api.HttpMetaData;
-import io.servicetalk.http.api.HttpProtocolConfig;
 import io.servicetalk.http.api.HttpRequest;
 import io.servicetalk.http.api.HttpRequestMethod;
 import io.servicetalk.http.api.HttpResponse;
@@ -187,6 +185,7 @@ import static java.util.Arrays.asList;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.function.UnaryOperator.identity;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.emptyIterable;
 import static org.hamcrest.Matchers.emptyString;
@@ -217,6 +216,7 @@ class H2PriorKnowledgeFeatureParityTest {
     private static final CharSequence[] CONNECTION_HEADERS = {CONNECTION_HEADER1, CONNECTION_HEADER2,
             CONNECTION_HEADER3, CONNECTION_HEADER4};
     private static final String EXPECT_FAIL_HEADER = "please_fail_expect";
+    private static final String RECEIVED_TE = "x-received-te";
     private EventLoopGroup serverEventLoopGroup;
     private HttpExecutionStrategy clientExecutionStrategy;
     private boolean h2PriorKnowledge;
@@ -488,63 +488,70 @@ class H2PriorKnowledgeFeatureParityTest {
     @MethodSource("clientExecutors")
     void teHeaderOnlyAllowsTrailers(HttpTestExecutionStrategy strategy, boolean h2PriorKnowledge) throws Exception {
         setUp(strategy, h2PriorKnowledge);
-        // Newer versions of Netty validate at addition time so for using ServiceTalk headers, so we can add invalid
-        // headers and assert that ServiceTalk filters them.
-        final HttpHeadersFactory headersFactory = DefaultHttpHeadersFactory.INSTANCE;
-        InetSocketAddress serverAddress = bindHttpEchoServer(null, null, headersFactory);
+        InetSocketAddress serverAddress = bindHttpEchoServer();
         try (BlockingHttpClient client = forSingleAddress(HostAndPort.of(serverAddress))
-                .protocols(applyHeadersFactory(h2PriorKnowledge, headersFactory))
+                .protocols(h2PriorKnowledge ? h2Default() : h1Default())
                 .executionStrategy(clientExecutionStrategy).buildBlocking()) {
-            // Test individual headers
+            // Echo TE under a different name for HTTP/2 so response filtering cannot mask the request value.
+            CharSequence echoedTe = h2PriorKnowledge ? RECEIVED_TE : TE;
             HttpRequest request = client.get("/");
+            request.addHeader(CONNECTION, "TE");
             request.addHeader(TE, "foo");
             request.addHeader(TE, TRAILERS);
+            request.addHeader(TE, "gzip, trailers");
             request.addHeader(TE, "bar");
             HttpResponse response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase("foo", TRAILERS, "bar"));
+            assertThat(response.status(), is(OK));
+            assertThat(response.headers().values(echoedTe), h2PriorKnowledge ?
+                    contains(contentEqualTo(TRAILERS)) : containsIgnoreCase("foo", TRAILERS, "gzip, trailers", "bar"));
+            if (h2PriorKnowledge) {
+                assertThat(response.headers().contains(TE), is(false));
+            }
 
-            // Test single header value, comma separated trailers last
-            request = client.get("/");
-            request.addHeader(TE, "foo," + TRAILERS);
-            response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase("foo," + TRAILERS));
+            for (String value : new String[]{"trailers", "Trailers", "foo,trailers", "foo, trailers", "trailers,foo",
+                    "trailers, foo", "foo,trailers,bar", "foo, trailers, bar", "foo,\t trailers \t, bar",
+                    "gzip,  trailers", "foo;param=\"a,b\", trailers"}) {
+                response = client.request(client.get("/").addHeader(TE, value));
+                assertThat(value, response.status(), is(OK));
+                assertThat(value, response.headers().values(echoedTe),
+                        contains(contentEqualTo(h2PriorKnowledge ? TRAILERS : value)));
+            }
 
-            // Test single header value, comma separated trailers last with OWS
-            request = client.get("/");
-            request.addHeader(TE, "foo, " + TRAILERS);
-            response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase("foo, " + TRAILERS));
+            String quoted = "foo;param=\"a,trailers,b\"";
+            response = client.request(client.get("/").addHeader(CONNECTION, "TE").addHeader(TE, quoted));
+            assertThat(response.status(), is(OK));
+            assertThat(response.headers().values(echoedTe), h2PriorKnowledge ?
+                    emptyIterable() : containsIgnoreCase(quoted));
+        }
+    }
 
-            // Test single header value, comma separated trailers first
-            request = client.get("/");
-            request.addHeader(TE, TRAILERS + ",foo");
-            response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase(TRAILERS + ",foo"));
-
-            // Test single header value, comma separated trailers first with OWS
-            request = client.get("/");
-            request.addHeader(TE, TRAILERS + ", foo");
-            response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase(TRAILERS + ", foo"));
-
-            // Test single header value, comma separated trailers middle
-            request = client.get("/");
-            request.addHeader(TE, "foo," + TRAILERS + ",bar");
-            response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase("foo," + TRAILERS + ",bar"));
-
-            // Test single header value, comma separated trailers middle with OWS
-            request = client.get("/");
-            request.addHeader(TE, "foo, " + TRAILERS + ", bar");
-            response = client.request(request);
-            assertThat(response.headers().values(TE), h2PriorKnowledge ?
-                    containsIgnoreCase(TRAILERS) : containsIgnoreCase("foo, " + TRAILERS + ", bar"));
+    @ParameterizedTest(name = "{displayName} [{index}] keepTrailer={0}")
+    @ValueSource(booleans = {false, true})
+    void h2FiltersTeFromTrailers(boolean keepTrailer) throws Exception {
+        setUp(DEFAULT, true);
+        AtomicReference<HttpRequest> received = new AtomicReference<>();
+        try (ServerContext server = HttpServers.forAddress(localAddress(0)).protocols(h2Default())
+                .listenBlockingAndAwait((ctx, request, factory) -> {
+                    received.set(request);
+                    HttpResponse response = factory.ok().addTrailer(TE, TRAILERS);
+                    if (keepTrailer) {
+                        response.addTrailer("x-keep", "response");
+                    }
+                    return response;
+                });
+             BlockingHttpClient client = forSingleAddress(serverHostAndPort(server))
+                     .protocols(h2Default()).executionStrategy(clientExecutionStrategy).buildBlocking()) {
+            HttpRequest request = client.post("/").addHeader(TE, TRAILERS).addTrailer(TE, TRAILERS);
+            if (keepTrailer) {
+                request.addTrailer("x-keep", "request");
+            }
+            HttpResponse response = client.request(request);
+            assertThat(response.status(), is(OK));
+            assertThat(received.get().headers().values(TE), contains(contentEqualTo(TRAILERS)));
+            assertThat(received.get().trailers().contains(TE), is(false));
+            assertThat(response.trailers().contains(TE), is(false));
+            assertThat(received.get().trailers().contains("x-keep", "request"), is(keepTrailer));
+            assertThat(response.trailers().contains("x-keep", "response"), is(keepTrailer));
         }
     }
 
@@ -1559,7 +1566,8 @@ class H2PriorKnowledgeFeatureParityTest {
                 .protocols(useOtherHeadersFactory ?
                         HttpProtocol.HTTP_2.configOtherHeadersFactory : HttpProtocol.HTTP_2.config)
                 .enableWireLogging("servicetalk-tests-wire-logger", LogLevel.TRACE, () -> true)
-                .listenBlockingAndAwait((ctx, request, responseFactory) -> addProhibitedHeaders(responseFactory.ok()));
+                .listenBlockingAndAwait((ctx, request, responseFactory) -> addProhibitedHeaders(responseFactory.ok())
+                        .addHeader(CONNECTION, "TE").addHeader(TE, TRAILERS));
              BlockingHttpClient client = forSingleAddress(serverHostAndPort(serverContext))
                      .protocols(HttpProtocol.HTTP_2.config)
                      .enableWireLogging("servicetalk-tests-wire-logger", LogLevel.TRACE, () -> true)
@@ -1567,6 +1575,7 @@ class H2PriorKnowledgeFeatureParityTest {
                      .buildBlocking()) {
             HttpResponse response = client.request(client.get("/"));
             assertThat(response.status(), is(OK));
+            assertThat(response.headers().contains(TE), is(false));
             for (CharSequence headerName : PROHIBITED_HEADERS) {
                 assertThat("Unexpected headerName: " + headerName,
                         response.headers().contains(headerName), is(false));
@@ -1581,7 +1590,7 @@ class H2PriorKnowledgeFeatureParityTest {
     private static <T extends HttpMetaData> T addProhibitedHeaders(T metaData) {
         metaData.addHeader(CONNECTION, UPGRADE)
                 .addHeader(CONNECTION, CONNECTION_HEADER1 + "," + CONNECTION_HEADER2)
-                .addHeader(CONNECTION, CONNECTION_HEADER3 + ", " + CONNECTION_HEADER4)
+                .addHeader(CONNECTION, CONNECTION_HEADER3 + " \t, \t" + CONNECTION_HEADER4 + " \t")
                 .addHeader(CONNECTION_HEADER1, "foo")
                 .addHeader(CONNECTION_HEADER2, "bar")
                 .addHeader(CONNECTION_HEADER3, "baz")
@@ -1958,21 +1967,8 @@ class H2PriorKnowledgeFeatureParityTest {
     private InetSocketAddress bindHttpEchoServer(@Nullable StreamingHttpServiceFilterFactory filterFactory,
                                                  @Nullable CountDownLatch connectionOnClosingLatch)
             throws Exception {
-        return bindHttpEchoServer(filterFactory, connectionOnClosingLatch, null);
-    }
-
-    private static HttpProtocolConfig applyHeadersFactory(boolean h2PriorKnowledge,
-                                                          @Nullable HttpHeadersFactory headersFactory) {
-        return h2PriorKnowledge ?
-                headersFactory == null ? h2Default() : h2().headersFactory(headersFactory).build() :
-                headersFactory == null ? h1Default() : h1().headersFactory(headersFactory).build();
-    }
-
-    private InetSocketAddress bindHttpEchoServer(@Nullable StreamingHttpServiceFilterFactory filterFactory,
-                                                 @Nullable CountDownLatch connectionOnClosingLatch,
-                                                 @Nullable HttpHeadersFactory headersFactory) throws Exception {
         HttpServerBuilder serverBuilder = HttpServers.forAddress(localAddress(0))
-                .protocols(applyHeadersFactory(h2PriorKnowledge, headersFactory));
+                .protocols(h2PriorKnowledge ? h2Default() : h1Default());
         if (filterFactory != null) {
             serverBuilder.appendServiceFilter(filterFactory);
         }
@@ -2027,6 +2023,9 @@ class H2PriorKnowledgeFeatureParityTest {
                         resp.setHeader(TRANSFER_ENCODING, transferEncoding);
                     }
                     resp.headers().set(COOKIE, request.headers().valuesIterator(COOKIE));
+                    if (h2PriorKnowledge) {
+                        resp.headers().set(RECEIVED_TE, request.headers().valuesIterator(TE));
+                    }
                     resp.headers().set(TE, request.headers().valuesIterator(TE));
                     return succeeded(resp);
                 }).toFuture().get();

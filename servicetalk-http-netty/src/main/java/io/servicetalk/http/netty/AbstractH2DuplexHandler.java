@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019-2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -97,7 +97,7 @@ abstract class AbstractH2DuplexHandler extends ChannelDuplexHandler {
         if (trailers.isEmpty()) {
             writeEmptyEndStream(ctx, promise);
         } else {
-            Http2Headers h2Headers = h1HeadersToH2Headers(trailers);
+            Http2Headers h2Headers = h1HeadersToH2Headers(trailers, false);
             if (h2Headers.isEmpty()) {
                 writeEmptyEndStream(ctx, promise);
             } else {
