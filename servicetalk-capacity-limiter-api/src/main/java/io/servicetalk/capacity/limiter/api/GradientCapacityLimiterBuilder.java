@@ -1,5 +1,5 @@
 /*
- * Copyright © 2024 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2024-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -27,6 +27,7 @@ import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
 import static io.servicetalk.capacity.limiter.api.GradientCapacityLimiterProfiles.DEFAULT_INITIAL_LIMIT;
@@ -89,8 +90,8 @@ public final class GradientCapacityLimiterBuilder {
     private BiPredicate<Integer, Double> suspendLimitDec = DEFAULT_SUSPEND_DEC;
     private BiFunction<Double, Double, Double> headroom = GREEDY_HEADROOM;
     private LongSupplier timeSource = System::nanoTime;
-    private LatencyTracker shortLatencyTracker = DEFAULT_SHORT_LATENCY_TRACKER;
-    private LatencyTracker longLatencyTracker = DEFAULT_LONG_LATENCY_TRACKER;
+    private Supplier<LatencyTracker> shortLatencyTracker = DEFAULT_SHORT_LATENCY_TRACKER;
+    private Supplier<LatencyTracker> longLatencyTracker = DEFAULT_LONG_LATENCY_TRACKER;
 
     GradientCapacityLimiterBuilder() {
     }
@@ -185,11 +186,11 @@ public final class GradientCapacityLimiterBuilder {
      * time (past). The tracker will observe (provided) all latencies observed from all requests that go through the
      * {@link CapacityLimiter}, it's up to the {@link LatencyTracker} which latencies to consider and how big or small
      * the trackable window will be.
-     * @param shortLatencyTracker The {@link LatencyTracker} to be used to track the recent latency changes
-     * (short window).
+     * @param shortLatencyTracker A {@link Supplier} of the {@link LatencyTracker} to be used to track the recent
+     * latency changes (short window). Invoked for every {@link #build()}, must return a new instance each time.
      * @return {@code this}.
      */
-    GradientCapacityLimiterBuilder shortLatencyTracker(final LatencyTracker shortLatencyTracker) {
+    GradientCapacityLimiterBuilder shortLatencyTracker(final Supplier<LatencyTracker> shortLatencyTracker) {
         this.shortLatencyTracker = requireNonNull(shortLatencyTracker);
         return this;
     }
@@ -200,11 +201,12 @@ public final class GradientCapacityLimiterBuilder {
      * time (recent). The tracker will observe (provided) all latencies observed from all requests that go through the
      * {@link CapacityLimiter}, it's up to the {@link LatencyTracker} which latencies to consider and how big or small
      * the trackable window will be.
-     * @param longLatencyTracker The {@link LatencyTracker} to be used to track the history of latencies
-     * so far (long exposed window).
+     * @param longLatencyTracker A {@link Supplier} of the {@link LatencyTracker} to be used to track the history of
+     * latencies so far (long exposed window). Invoked for every {@link #build()}, must return a new instance each
+     * time.
      * @return {@code this}.
      */
-    GradientCapacityLimiterBuilder longLatencyTracker(final LatencyTracker longLatencyTracker) {
+    GradientCapacityLimiterBuilder longLatencyTracker(final Supplier<LatencyTracker> longLatencyTracker) {
         this.longLatencyTracker = requireNonNull(longLatencyTracker);
         return this;
     }
@@ -318,8 +320,8 @@ public final class GradientCapacityLimiterBuilder {
      * @return A dynamic {@link CapacityLimiter} based on the options of {@code this} builder.
      */
     public CapacityLimiter build() {
-        return new GradientCapacityLimiter(name(), min, max, initial, onLimit, onDrop, shortLatencyTracker,
-                longLatencyTracker, limitUpdateInterval, minGradient, maxGradient, observer,
+        return new GradientCapacityLimiter(name(), min, max, initial, onLimit, onDrop, shortLatencyTracker.get(),
+                longLatencyTracker.get(), limitUpdateInterval, minGradient, maxGradient, observer,
                 suspendLimitInc, suspendLimitDec, headroom, timeSource);
     }
 

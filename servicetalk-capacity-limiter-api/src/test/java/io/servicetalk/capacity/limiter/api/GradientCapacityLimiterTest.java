@@ -1,5 +1,5 @@
 /*
- * Copyright © 2024 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2024-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -116,5 +116,29 @@ class GradientCapacityLimiterTest {
         // Ticket success should adjust observation upward.
         ticket.completed();
         verify(observer).onLimitChange(not(eq(-1.0)), not(eq(-1.0)), not(eq(-1.0)), anyDouble(), anyDouble());
+    }
+
+    @Test
+    void latencyHistoryIsNotSharedBetweenLimiters() {
+        final long tenDays = Duration.ofDays(10).toNanos();
+        currentTime.set(tenDays);
+        final CapacityLimiter slow = new GradientCapacityLimiterBuilder().timeSource(currentTime::get).build();
+        final CapacityLimiter fast = new GradientCapacityLimiterBuilder().timeSource(currentTime::get).build();
+
+        // Both limiters see a perfectly steady latency, so neither has a reason to lower its limit.
+        for (int i = 0; i < 60; i++) {
+            final CapacityLimiter.Ticket slowTicket = slow.tryAcquire(DEFAULT, null);
+            assertThat("slow limiter rejected request " + i, slowTicket, notNullValue());
+            for (int j = 0; j < 200; j++) {
+                final CapacityLimiter.Ticket fastTicket = fast.tryAcquire(DEFAULT, null);
+                assertThat(fastTicket, notNullValue());
+                currentTime.addAndGet(Duration.ofMillis(10).toNanos());
+                fastTicket.completed();
+            }
+            slowTicket.completed();
+        }
+        for (int i = 0; i < DEFAULT_INITIAL_LIMIT; i++) {
+            assertThat("slow limiter lowered its limit to " + i, slow.tryAcquire(DEFAULT, null), notNullValue());
+        }
     }
 }
