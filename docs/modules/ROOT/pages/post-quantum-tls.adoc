@@ -1,0 +1,214 @@
+// Configure {source-root} values based on how this document is rendered: on GitHub or not
+ifdef::env-github[]
+:source-root:
+endif::[]
+ifndef::env-github[]
+ifndef::source-root[:source-root: https://github.com/apple/servicetalk/blob/{page-origin-refname}]
+endif::[]
+
+= Post-Quantum TLS
+
+ServiceTalk clients and servers can use post-quantum cryptography (PQC) in TLS through the hybrid key exchange
+`X25519MLKEM768`, which combines X25519 with ML-KEM-768. It protects recorded traffic against later decryption by a
+quantum computer. It covers key exchange only: certificates and their signatures remain classical.
+
+There is nothing to enable through ServiceTalk APIs. A connection uses the group by default when all the following are
+true:
+
+* The TLS provider supports it, see <<native-provider>> and <<jdk-provider>>.
+* The connection uses TLSv1.3.
+* The peer also supports `X25519MLKEM768`.
+
+If the peer does not support it, the connection falls back to a classical group. A successful handshake therefore does
+not show that post-quantum key exchange was used, see <<verify>>.
+
+[#native-provider]
+== Native provider
+
+ServiceTalk 0.42.66 and later use `X25519MLKEM768` with the native (`netty-tcnative`) provider, which is the default
+whenever it is available. ServiceTalk brings in the native libraries for Linux and macOS (x86_64 and aarch64).
+
+If the native library fails to load, ServiceTalk falls back to the JDK provider without raising an error. To fail
+instead, select the native provider explicitly with `provider(SslProvider.OPENSSL)` on the client and server SSL config
+builders. `io.netty.handler.ssl.OpenSsl.unavailabilityCause()` reports why the library did not load.
+
+If you override the Netty version, import `io.netty:netty-bom` as shown in <<older-releases>>, so that `netty-tcnative`
+stays in step with the other Netty artifacts.
+
+[#jdk-provider]
+== JDK provider
+
+The JDK provider is used when you select `SslProvider.JDK`, supply your own `javax.net.ssl.SSLContext`, or the native
+library is unavailable. Support then depends only on the JDK: `X25519MLKEM768` is enabled by default in
+link:https://openjdk.org/jeps/527[JDK 27] and in OpenJDK 25.0.5 and later.
+
+For other releases, see
+link:https://blogs.oracle.com/java/post-quantum-cryptography-in-long-term-support-jdk-releases[Oracle's plans for
+long-term support releases] or your JDK vendor's release notes. A JDK that provides the ML-KEM algorithm does not
+necessarily use it in TLS.
+
+[#older-releases]
+== Older ServiceTalk releases
+
+ServiceTalk 0.42.65 and earlier ship a Netty version that does not offer `X25519MLKEM768`. Upgrading ServiceTalk is
+the preferred fix. If you cannot, import `io.netty:netty-bom` at 4.1.142.Final or a later 4.1 release. Don't upgrade
+individual Netty modules instead: `netty-tcnative` stays at the old version, and native TLS handshakes can fail.
+
+With Gradle:
+
+[source, groovy]
+----
+dependencies {
+    implementation platform("io.netty:netty-bom:4.1.142.Final")
+}
+----
+
+With Maven, place it before any import of `servicetalk-dependencies`, because the first import of an artifact wins:
+
+[source, xml]
+----
+<dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-bom</artifactId>
+      <version>4.1.142.Final</version>
+      <type>pom</type>
+      <scope>import</scope>
+    </dependency>
+  </dependencies>
+</dependencyManagement>
+----
+
+Releases before 0.42.7 also need a dependency on `io.netty:netty-tcnative-boringssl-static`.
+
+Netty 4.1 doesn't report the negotiated group, so <<verify-outside,verify from outside your application>>.
+
+[#verify]
+== Verify the negotiated group
+
+=== From your application
+
+With the native provider on Netty 4.2.17 or later, a
+link:{source-root}/servicetalk-transport-api/src/main/java/io/servicetalk/transport/api/TransportObserver.java[TransportObserver]
+can report the group of each connection. Add a dependency on `io.netty:netty-handler` to access `OpenSslSession`.
+
+[source, java]
+----
+import io.servicetalk.client.api.TransportObserverConnectionFactoryFilter;
+import io.servicetalk.http.netty.HttpClients;
+import io.servicetalk.http.netty.HttpServers;
+import io.servicetalk.transport.api.ConnectionObserver;
+import io.servicetalk.transport.api.SslConfig;
+import io.servicetalk.transport.api.TransportObserver;
+
+import io.netty.handler.ssl.OpenSslSession;
+
+import javax.net.ssl.SSLSession;
+
+TransportObserver observer = (localAddress, remoteAddress) -> new ConnectionObserver() {
+    @Override
+    public SecurityHandshakeObserver onSecurityHandshake(SslConfig sslConfig) {
+        return new SecurityHandshakeObserver() {
+            @Override
+            public void handshakeComplete(SSLSession session) {
+                if (session instanceof OpenSslSession) {
+                    LOGGER.info("{} negotiated {}", remoteAddress, ((OpenSslSession) session).getNamedGroup());
+                }
+            }
+        };
+    }
+};
+
+// Server
+HttpServers.forPort(8443)
+        .sslConfig(serverSslConfig)
+        .transportObserver(observer);
+
+// Client
+HttpClients.forSingleAddress("example.com", 443)
+        .sslConfig(clientSslConfig)
+        .appendConnectionFactoryFilter(new TransportObserverConnectionFactoryFilter<>(observer));
+----
+
+For gRPC, make the same calls on the HTTP builder passed to `initializeHttp`.
+
+For a one-off check without an observer, `sslSession()` on a service or connection context returns the same session.
+
+With the JDK provider, run with `-Djavax.net.debug=ssl:handshake` and look for the named group in the `key_share`
+extension of the `ServerHello`.
+
+[#verify-outside]
+=== From outside your application
+
+These commands need OpenSSL 3.5 or later.
+
+To check a server, offer only the hybrid group. The handshake fails if the server does not support it, and otherwise
+the output includes `Negotiated TLS1.3 group: X25519MLKEM768`:
+
+[source, shell]
+----
+openssl s_client -connect example.com:443 -groups X25519MLKEM768 </dev/null
+----
+
+To check a client, point it at a test server that accepts only the hybrid group, using a certificate the client trusts.
+The handshake can only complete with `X25519MLKEM768`, so if the client's TLS handshake fails, it did not offer the
+group. Judge by the handshake rather than the response: `-www` serves a plain HTTP/1.x status page, which HTTP/2 and
+gRPC clients cannot read.
+
+[source, shell]
+----
+openssl s_server -accept 8443 -tls1_3 -groups X25519MLKEM768 -cert server.pem -key server.key -www
+----
+
+[#require]
+== Require post-quantum key exchange
+
+ServiceTalk has no per-client or per-server setting for TLS groups. To reject peers that do not support
+`X25519MLKEM768`, restrict the groups for the whole JVM with a system property:
+
+[source]
+----
+-Djdk.tls.namedGroups=X25519MLKEM768
+----
+
+Also set `sslProtocols("TLSv1.3")` on the client and server SSL config builders. Without it, peers limited to TLSv1.2
+can still connect, and lose forward secrecy because the connection falls back to RSA key exchange.
+
+The property applies to both providers and to every TLS connection the process makes. Other libraries, such as
+database drivers, are not limited to TLSv1.3, so their TLSv1.2 connections can fail or lose forward secrecy in the same
+way.
+
+WARNING: Only do this on a JDK that supports `X25519MLKEM768`, such as JDK 27 or OpenJDK 25.0.5 and later, even if you
+use the native provider. On other JDKs it can stop TLS from initializing or disable TLSv1.3. If the native library does
+not support the group, Netty ignores the property, logs this only at `INFO`, and keeps its classical defaults.
+
+Because the property can be ignored without an error, confirm the restriction on every deployment. For a server, both
+of these handshakes must fail:
+
+[source, shell]
+----
+openssl s_client -connect example.com:443 -groups x25519 </dev/null
+openssl s_client -connect example.com:443 -tls1_2 </dev/null
+----
+
+For a client, run the test server from <<verify-outside>> twice: once with `-groups x25519`, and once with `-tls1_2` in
+place of `-tls1_3 -groups X25519MLKEM768`. The client's handshake must fail both times.
+
+== If a classical group is negotiated
+
+Check the following:
+
+* The peer supports `X25519MLKEM768`.
+* `OpenSsl.isAvailable()` returns `true`, or your JDK supports the group.
+* `sslProtocols` does not restrict the connection to TLSv1.2.
+* `jdk.tls.namedGroups`, if set, includes `X25519MLKEM768`.
+* No proxy or load balancer terminates TLS between ServiceTalk and the peer you checked. Each TLS connection
+  negotiates its own group.
+
+== If handshakes start failing
+
+The hybrid key share makes the `ClientHello` about 1.2 KB larger, so it often spans two TCP packets. Some servers,
+proxies and other network devices read only the first packet and reset the connection. If handshakes start failing on
+some network paths after an upgrade that adds the hybrid group, see link:https://tldr.fail[tldr.fail] for how to test
+a peer for this bug.

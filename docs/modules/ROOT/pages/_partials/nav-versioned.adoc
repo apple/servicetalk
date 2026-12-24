@@ -54,5 +54,8 @@ include::{page-version}@servicetalk-traffic-resilience-http:ROOT:partial$nav-ver
 include::{page-version}@servicetalk-opentelemetry-http:ROOT:partial$nav-versioned.adoc[]
 --
 +
+* Security
+** xref:{page-version}@servicetalk::post-quantum-tls.adoc[Post-Quantum TLS]
+
 * xref:{page-version}@servicetalk::javadoc/index.adoc[Javadoc]
 * xref:{page-version}@servicetalk::contributing.adoc[Contributing]
