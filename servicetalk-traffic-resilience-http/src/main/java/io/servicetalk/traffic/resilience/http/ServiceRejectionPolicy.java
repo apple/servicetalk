@@ -1,5 +1,5 @@
 /*
- * Copyright © 2024 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2024-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -136,7 +136,17 @@ public final class ServiceRejectionPolicy {
     public static BiConsumer<HttpResponseMetaData, StateContext>
     retryAfterHintOfBreaker() {
         return (resp, state) -> resp.setHeader(RETRY_AFTER, newAsciiString(valueOf(
-                state.breaker().remainingDurationInOpenState().getSeconds())));
+                toRetryAfterSeconds(state.breaker().remainingDurationInOpenState()))));
+    }
+
+    private static long toRetryAfterSeconds(final Duration remaining) {
+        final long seconds = remaining.getSeconds();
+        if (seconds < 0) {
+            // Retry-After is a non-negative number of seconds.
+            return 0;
+        }
+        // Round up: a truncated value tells the peer to come back while the breaker is still open.
+        return remaining.getNano() > 0 && seconds < Long.MAX_VALUE ? seconds + 1 : seconds;
     }
 
     /**
