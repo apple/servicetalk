@@ -90,6 +90,28 @@ class MinTtlCacheTest {
         assertThat(cache.minTtl(HOSTNAME), is(INITIAL_TTL));
     }
 
+    @Test
+    void cacheAfterStoredExpiryPassesReportsFreshTtl() {
+        AtomicLong nanos = new AtomicLong();
+        MinTtlCache cache = new MinTtlCache(mock(DnsCache.class), INITIAL_TTL,
+                unit -> unit.convert(nanos.get(), NANOSECONDS));
+        cacheAddress(cache);
+        nanos.set(SECONDS.toNanos(ORIGINAL_TTL + 1));
+        cacheAddress(cache);
+        assertThat(cache.minTtl(HOSTNAME), is(ORIGINAL_TTL));
+    }
+
+    @Test
+    void cacheBeforeStoredExpiryPassesKeepsEarliestTtl() {
+        AtomicLong nanos = new AtomicLong();
+        MinTtlCache cache = new MinTtlCache(mock(DnsCache.class), INITIAL_TTL,
+                unit -> unit.convert(nanos.get(), NANOSECONDS));
+        cacheAddress(cache);
+        nanos.set(SECONDS.toNanos(5));
+        cacheAddress(cache);
+        assertThat(cache.minTtl(HOSTNAME), is(ORIGINAL_TTL - 5));
+    }
+
     @ParameterizedTest(name = "{displayName} [{index}] minOriginalTtl={0}")
     @ValueSource(longs = {1, 3})
     void minTtlWhenTimeSourceWrapsReportsMinOriginalTtl(long minOriginalTtl) {
