@@ -18,14 +18,18 @@ package io.servicetalk.http.api;
 import io.servicetalk.utils.internal.IllegalCharacterException;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.servicetalk.buffer.api.CharSequences.newAsciiString;
+import static io.servicetalk.buffer.api.Matchers.contentEqualTo;
 import static io.servicetalk.http.api.HttpSetCookie.SameSite.Lax;
 import static io.servicetalk.http.api.HttpSetCookie.SameSite.None;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class DefaultHttpSetCookieTest {
@@ -105,5 +109,39 @@ class DefaultHttpSetCookieTest {
                 () -> DefaultHttpSetCookie.parseSetCookie("my(name)=value; Path=/", true));
         assertThat(e.getMessage(), is("0x28 ('(') at index=2 of length=8 in set-cookie name 'my(name)', " +
                 "expected: TCHAR (any VCHAR except delimiters)"));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}]: validate={0}")
+    @ValueSource(booleans = {true, false})
+    void parseSetCookieEmptyExpiresAtEndIsEmpty(boolean validate) {
+        HttpSetCookie cookie = DefaultHttpSetCookie.parseSetCookie("foo=bar; Expires=", validate);
+        assertThat(cookie.expires(), contentEqualTo(""));
+        assertThat(cookie.value(), contentEqualTo("bar"));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}]: validate={0}")
+    @ValueSource(booleans = {true, false})
+    void parseSetCookieEmptySameSiteAtEndIsNull(boolean validate) {
+        HttpSetCookie cookie = DefaultHttpSetCookie.parseSetCookie("foo=bar; SameSite=", validate);
+        assertThat(cookie.sameSite(), is(nullValue()));
+        assertThat(cookie.value(), contentEqualTo("bar"));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}]: validate={0}")
+    @ValueSource(booleans = {true, false})
+    void parseSetCookieEmptyMaxAgeAtEndThrowsAsBeforeSemicolon(boolean validate) {
+        assertThrows(NumberFormatException.class,
+                () -> DefaultHttpSetCookie.parseSetCookie("foo=bar; Max-Age=; Path=/", validate));
+        assertThrows(NumberFormatException.class,
+                () -> DefaultHttpSetCookie.parseSetCookie("foo=bar; Max-Age=", validate));
+    }
+
+    @Test
+    void getSetCookieEmptyExpiresAtEndIsEmpty() {
+        HttpHeaders headers = DefaultHttpHeadersFactory.INSTANCE.newHeaders();
+        headers.add("set-cookie", "session=abc; Path=/; Expires=");
+        HttpSetCookie cookie = headers.getSetCookie("session");
+        assertThat(cookie.path(), contentEqualTo("/"));
+        assertThat(cookie.expires(), contentEqualTo(""));
     }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018, 2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -325,6 +325,16 @@ public final class DefaultHttpSetCookie implements HttpSetCookie {
                     break;
                 case ParsingDomain:
                     domain = "";
+                    break;
+                case ParsingExpires:
+                    expires = "";
+                    break;
+                case ParsingMaxAge:
+                    // Reject an empty Max-Age as when a ';' follows it.
+                    maxAge = parseLong(setCookieString.subSequence(begin, i));
+                    break;
+                case ParsingSameSite:
+                    // An empty SameSite is not a known value, as when a ';' follows it.
                     break;
                 case Unknown:
                     break;
