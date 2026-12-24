@@ -1,5 +1,5 @@
 /*
- * Copyright © 2024 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2024-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -41,8 +41,9 @@ public final class TrafficResilienceClientPeerRejectionsRetryExample {
                         .build();
 
         final RetryingHttpRequesterFilter retryingHttpRequesterFilter =
-                new RetryingHttpRequesterFilter.Builder().retryDelayedRetries((__, retry) ->
-                        ofExponentialBackoffDeltaJitter(retry.delay(), ofMillis(500), ofSeconds(2), 2))
+                new RetryingHttpRequesterFilter.Builder().retryDelayedRetryExceptions((__, ___) ->
+                        // The filter adds the Retry-After delay to this backoff, so it is not repeated here.
+                        ofExponentialBackoffDeltaJitter(ofSeconds(1), ofMillis(500), ofSeconds(2), 2))
                 .build();
 
         try (BlockingHttpClient client = HttpClients.forSingleAddress("localhost", 8080)
