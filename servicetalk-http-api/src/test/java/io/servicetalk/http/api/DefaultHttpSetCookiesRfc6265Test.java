@@ -1,5 +1,5 @@
 /*
- * Copyright © 2022 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2022-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -59,5 +59,29 @@ class DefaultHttpSetCookiesRfc6265Test {
         Exception e = assertThrows(IllegalArgumentException.class, () -> headers.getCookies().forEach(c -> { }));
         assertThat(e.getMessage(), allOf(containsString("a space is required after ;"),
                 containsString("firstCookie")));
+    }
+
+    @Test
+    void cookiesByNameWithoutSpaceAfterSemicolon() {
+        assumeTrue(COOKIE_STRICT_RFC_6265);
+        final HttpHeaders headers = DefaultHttpHeadersFactory.INSTANCE.newHeaders();
+        headers.add("cookie", "a=v1;b=v2");
+        Exception e = assertThrows(IllegalArgumentException.class, () -> headers.getCookiesIterator("b"));
+        assertThat(e.getMessage(), containsString("a space is required after ;"));
+
+        e = assertThrows(IllegalArgumentException.class, () -> headers.removeCookies("b"));
+        assertThat(e.getMessage(), containsString("a space is required after ;"));
+    }
+
+    @Test
+    void cookiesByNameWithTrailingSemicolon() {
+        assumeTrue(COOKIE_STRICT_RFC_6265);
+        final HttpHeaders headers = DefaultHttpHeadersFactory.INSTANCE.newHeaders();
+        headers.add("cookie", "a=v1; b=v2;");
+        Exception e = assertThrows(IllegalArgumentException.class, () -> headers.getCookiesIterator("c"));
+        assertThat(e.getMessage(), containsString("cookie is not allowed to end with ;"));
+
+        e = assertThrows(IllegalArgumentException.class, () -> headers.removeCookies("c"));
+        assertThat(e.getMessage(), containsString("cookie is not allowed to end with ;"));
     }
 }

@@ -571,55 +571,49 @@ public final class HeaderUtils {
     @Nullable
     public static CharSequence removeCookiePairs(final CharSequence cookieString,
                                                  final CharSequence cookiePairName) {
+        final int length = cookieString.length();
         int start = 0;
+        int previousSemiIndex = 0;
+        // Everything before this index is either already copied to sb or removed. Stays 0 until there is a match.
         int beginCopyIndex = 0;
         StringBuilder sb = null;
         for (;;) {
             int equalsIndex = indexOf(cookieString, '=', start);
-            if (equalsIndex <= 0 || cookieString.length() - 1 <= equalsIndex) {
+            if (equalsIndex <= 0 || length - 1 <= equalsIndex) {
                 break;
             }
             int nameLen = equalsIndex - start;
             int semiIndex = nextCookieDelimiter(cookieString, equalsIndex + 1);
+            int nextStart = semiIndex < 0 ? length : nextCookiePairStart(cookieString, semiIndex);
             if (nameLen == cookiePairName.length() &&
                     regionMatches(cookiePairName, true, 0, cookieString, start, nameLen)) {
                 if (beginCopyIndex != start) {
-                    if (sb == null) {
-                        sb = new StringBuilder(cookieString.length() - beginCopyIndex);
-                    } else {
-                        sb.append("; ");
-                    }
-                    sb.append(cookieString.subSequence(beginCopyIndex, start - 2));
+                    sb = appendCookiePairs(sb, cookieString, beginCopyIndex, previousSemiIndex);
                 }
-                if (semiIndex < 0 || cookieString.length() - 2 <= semiIndex) {
-                    // start is used after the loop to know if a match was found and therefore the entire header
-                    // may need removal.
-                    start = cookieString.length();
-                    break;
-                }
-                // skip 2 characters "; " (see https://tools.ietf.org/html/rfc6265#section-4.2.1)
-                start = semiIndex + 2;
-                beginCopyIndex = start;
-            } else if (semiIndex > 0) {
-                if (cookieString.length() - 2 <= semiIndex) {
-                    throw new IllegalArgumentException("cookie is not allowed to end with ;");
-                }
-                // skip 2 characters "; " (see https://tools.ietf.org/html/rfc6265#section-4.2.1)
-                start = semiIndex + 2;
-            } else {
-                if (beginCopyIndex != 0) {
-                    if (sb == null) {
-                        sb = new StringBuilder(cookieString.length() - beginCopyIndex);
-                    } else {
-                        sb.append("; ");
-                    }
-                    sb.append(cookieString.subSequence(beginCopyIndex, cookieString.length()));
-                }
+                beginCopyIndex = nextStart;
+            } else if (COOKIE_STRICT_RFC_6265 && semiIndex > 0 && nextStart == length) {
+                throw new IllegalArgumentException("cookie is not allowed to end with ;");
+            }
+            if (nextStart == length) {
                 break;
             }
+            previousSemiIndex = semiIndex;
+            start = nextStart;
         }
 
-        return sb == null ? (start == cookieString.length() ? "" : null) : sb.toString();
+        if (beginCopyIndex == 0) {
+            return null;
+        }
+        if (beginCopyIndex != length) {
+            sb = appendCookiePairs(sb, cookieString, beginCopyIndex, length);
+        }
+        return sb == null ? "" : sb.toString();
+    }
+
+    private static StringBuilder appendCookiePairs(@Nullable final StringBuilder sb, final CharSequence cookieString,
+                                                   final int begin, final int end) {
+        return (sb == null ? new StringBuilder(cookieString.length()) : sb.append("; "))
+                .append(cookieString, begin, end);
     }
 
     /**
@@ -786,29 +780,23 @@ public final class HeaderUtils {
                 }
                 int nameLen = equalsIndex - nextNextStart;
                 int semiIndex = nextCookieDelimiter(cookieHeaderValue, equalsIndex + 1);
+                int nextStart = semiIndex < 0 ? cookieHeaderValue.length() :
+                        nextCookiePairStart(cookieHeaderValue, semiIndex);
                 if (nameLen == cookiePairName.length() &&
                         regionMatches(cookiePairName, true, 0, cookieHeaderValue, nextNextStart, nameLen)) {
                     HttpCookiePair next = DefaultHttpCookiePair.parseCookiePair(cookieHeaderValue, nextNextStart,
                             nameLen, semiIndex);
-                    if (semiIndex > 0) {
-                        if (cookieHeaderValue.length() - 2 <= semiIndex) {
-                            advanceCookieHeaderValue();
-                            nextNextStart = 0;
-                        } else {
-                            // skip 2 characters "; " (see https://tools.ietf.org/html/rfc6265#section-4.2.1)
-                            nextNextStart = semiIndex + 2;
-                        }
-                    } else {
+                    if (nextStart == cookieHeaderValue.length()) {
                         advanceCookieHeaderValue();
                         nextNextStart = 0;
+                    } else {
+                        nextNextStart = nextStart;
                     }
                     return next;
-                } else if (semiIndex > 0) {
-                    if (cookieHeaderValue.length() - 2 <= semiIndex) {
-                        throw new IllegalArgumentException("cookie is not allowed to end with ;");
-                    }
-                    // skip 2 characters "; " (see https://tools.ietf.org/html/rfc6265#section-4.2.1)
-                    nextNextStart = semiIndex + 2;
+                } else if (nextStart != cookieHeaderValue.length()) {
+                    nextNextStart = nextStart;
+                } else if (COOKIE_STRICT_RFC_6265 && semiIndex > 0) {
+                    throw new IllegalArgumentException("cookie is not allowed to end with ;");
                 } else {
                     advanceCookieHeaderValue();
                     cookieHeaderValue = cookieHeaderValue();
@@ -820,6 +808,29 @@ public final class HeaderUtils {
             }
             return null;
         }
+    }
+
+    /**
+     * Find the start of the cookie-pair that follows the {@code ;} at {@code semiIndex}.
+     *
+     * @param cookieString The cookie-string.
+     * @param semiIndex The index of the {@code ;} that ends the current cookie-pair.
+     * @return the index of the first character of the next cookie-pair, or the length of {@code cookieString} if there
+     * is no room for another cookie-pair.
+     */
+    private static int nextCookiePairStart(final CharSequence cookieString, final int semiIndex) {
+        if (cookieString.length() - 2 <= semiIndex) {
+            return cookieString.length();
+        }
+        if (cookieString.charAt(semiIndex + 1) == ' ') {
+            // skip 2 characters "; " (see https://tools.ietf.org/html/rfc6265#section-4.2.1)
+            return semiIndex + 2;
+        }
+        if (COOKIE_STRICT_RFC_6265) {
+            throw new IllegalArgumentException("a space is required after ; in cookie attribute-value lists");
+        }
+        // Older cookie spec delimit with just semicolon. See https://www.rfc-editor.org/rfc/rfc2965
+        return semiIndex + 1;
     }
 
     private static int nextCookieDelimiter(CharSequence cookieHeaderValue, int startIndex) {
