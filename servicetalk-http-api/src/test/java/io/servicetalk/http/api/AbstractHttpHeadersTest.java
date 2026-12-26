@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018, 2021, 2026 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,6 +16,8 @@
 package io.servicetalk.http.api;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 
 import java.util.AbstractMap.SimpleEntry;
@@ -32,6 +34,7 @@ import java.util.NoSuchElementException;
 import java.util.Set;
 
 import static io.servicetalk.buffer.api.CharSequences.newAsciiString;
+import static io.servicetalk.http.api.HttpHeaderNames.COOKIE;
 import static java.util.Arrays.asList;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.empty;
@@ -937,6 +940,54 @@ public abstract class AbstractHttpHeadersTest {
         assertTrue(headers.removeIgnoreCase("name4", "value1"));
         assertNull(headers.get("name4"));
         assertTrue(headers.isEmpty());
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}]: cookie=''{0}'' name={1} expected=''{2}''")
+    @CsvSource({
+            "a=1; b=2; c=3, b, a=1; c=3",
+            "a=1;b=2;c=3, a, b=2;c=3",
+            "a=1;b=2;c=3, b, a=1; c=3",
+            "a=1;b=2;c=3, c, a=1;b=2",
+            "a=1; b=2;c=3, b, a=1; c=3",
+            "b=1;a=2;b=3;c=4;b=5, b, a=2; c=4",
+            "a=1; b=2;, a, b=2;",
+            "a=1;b=2;, b, a=1",
+            "a=1; b=2; c=, b, a=1; c="
+    })
+    void removeCookiesKeepsOtherCookies(final String cookie, final String name, final String expected) {
+        final HttpHeaders headers = newHeaders();
+        headers.add(COOKIE, cookie);
+        assertThat(headers.removeCookies(name), is(true));
+        assertIteratorIs(headers.valuesIterator(COOKIE), expected);
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}]: cookie=''{0}''")
+    @CsvSource({"b=1", "b=1;", "b=1;b=2", "b=1; b=2;"})
+    void removeCookiesRemovesHeaderWithoutOtherCookies(final String cookie) {
+        final HttpHeaders headers = newHeaders();
+        headers.add(COOKIE, cookie);
+        assertThat(headers.removeCookies("b"), is(true));
+        assertThat(headers.contains(COOKIE), is(false));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}]: cookie=''{0}''")
+    @CsvSource({"a=1;xb=2", "a=1; xb=2", "a=1;bx=2;"})
+    void cookiesByNameIgnorePartialNameMatch(final String cookie) {
+        final HttpHeaders headers = newHeaders();
+        headers.add(COOKIE, cookie);
+        assertIteratorIs(headers.getCookiesIterator("b"));
+        assertThat(headers.removeCookies("b"), is(false));
+        assertIteratorIs(headers.valuesIterator(COOKIE), cookie);
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}]: cookie=''{0}''")
+    @CsvSource({"a=1; b=2; b=3", "a=1;b=2;b=3", "b=2;a=1;b=3;", "b=2; b=3; a=1;"})
+    void getCookiesByNameFindsAllAcrossHeaders(final String cookie) {
+        final HttpHeaders headers = newHeaders();
+        headers.add(COOKIE, cookie);
+        headers.add(COOKIE, "b=4");
+        assertIteratorIs(headers.getCookiesIterator("b"), new DefaultHttpCookiePair("b", "2"),
+                new DefaultHttpCookiePair("b", "3"), new DefaultHttpCookiePair("b", "4"));
     }
 
     @SafeVarargs
