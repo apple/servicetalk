@@ -448,8 +448,7 @@ public final class HeaderUtils {
             return contentEquals(requestPath, cookiePath);
         }
         final boolean actualStartsWithSlash = cookiePath.charAt(0) == '/';
-        final int length = min(actualStartsWithSlash ? cookiePath.length() - 1 :
-                cookiePath.length(), requestPath.length());
+        final int length = min(cookiePath.length(), requestPath.length());
         return regionMatches(requestPath, false, requestPath.charAt(0) == '/' &&
                 !actualStartsWithSlash ? 1 : 0, cookiePath, 0, length) &&
                 (requestPath.length() > cookiePath.length() || cookiePath.charAt(length) == '/');

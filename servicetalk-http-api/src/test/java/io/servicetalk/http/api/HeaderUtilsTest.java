@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019, 2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2019-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -46,6 +46,7 @@ import static java.nio.charset.StandardCharsets.UTF_16;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -280,6 +281,19 @@ class HeaderUtilsTest {
 
         assertFalse(pathMatches("xxx/a/b/c", "/a/b/c"));
         assertFalse(pathMatches(new StringBuilder("/a/b/c"), new StringBuilder("/a/B/c")));
+    }
+
+    @Test
+    void pathMatchesComparesWholeCookiePath() {
+        assertThat(pathMatches("/foo/bar", "/foo"), is(true));
+        assertThat(pathMatches("/foo/bar", "/foo/"), is(true));
+        assertThat(pathMatches("/foo", "/"), is(true));
+        assertThat(pathMatches("/foo/bar", "foo"), is(true));
+
+        assertThat(pathMatches("/fox/bar", "/foo"), is(false));
+        assertThat(pathMatches("/foo-bar", "/foo/"), is(false));
+        assertThat(pathMatches("/ab", "/b"), is(false));
+        assertThat(pathMatches("/fox/bar", "foo"), is(false));
     }
 
     private static boolean originalValidateTokenLogic(final byte value) {
