@@ -19,7 +19,12 @@ import io.servicetalk.buffer.api.Buffer;
 import io.servicetalk.buffer.api.BufferAllocator;
 import io.servicetalk.concurrent.api.Publisher;
 import io.servicetalk.concurrent.api.Single;
+import io.servicetalk.encoding.api.BufferDecoderGroup;
+import io.servicetalk.encoding.api.BufferDecoderGroupBuilder;
+import io.servicetalk.http.api.ContentEncodingHttpRequesterFilter;
+import io.servicetalk.http.api.ContentEncodingHttpServiceFilter;
 import io.servicetalk.http.api.HttpClient;
+import io.servicetalk.http.api.HttpRequest;
 import io.servicetalk.http.api.HttpResponse;
 import io.servicetalk.http.api.HttpServerContext;
 import io.servicetalk.http.api.HttpServiceContext;
@@ -41,11 +46,13 @@ import java.util.Arrays;
 import java.util.concurrent.ExecutionException;
 
 import static io.servicetalk.concurrent.api.Single.succeeded;
+import static io.servicetalk.encoding.netty.NettyBufferEncoders.gzipDefault;
 import static io.servicetalk.http.api.HttpResponseStatus.OK;
 import static io.servicetalk.http.api.HttpResponseStatus.PAYLOAD_TOO_LARGE;
 import static io.servicetalk.http.netty.BuilderUtils.newClientBuilder;
 import static io.servicetalk.http.netty.BuilderUtils.newServerBuilder;
 import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.util.Collections.emptyList;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.instanceOf;
@@ -211,6 +218,32 @@ class DefaultAggregatedPayloadSizeLimitTest {
             try {
                 response = aggregated.request(aggregated.post("/").payloadBody(alloc(client).fromAscii("x")))
                         .toFuture().get();
+            } catch (ExecutionException terminated) {
+                return;
+            }
+            assertThat(response.status(), is(PAYLOAD_TOO_LARGE));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(HttpProtocol.class)
+    void serverDecompressedBodyOverLimitRejected(HttpProtocol protocol) throws Exception {
+        // The decoder must not hide the PayloadTooLargeException, which would map to 415 (Unsupported Media Type).
+        // Like serverOverLimitRejected, the 413 may race with teardown.
+        final BufferDecoderGroup gzip = new BufferDecoderGroupBuilder().add(gzipDefault()).build();
+        try (HttpServerContext server = newServerBuilder(SERVER_CTX, protocol)
+                .maxAggregatedPayloadSize(MAX_PAYLOAD)
+                .appendServiceFilter(new ContentEncodingHttpServiceFilter(emptyList(), gzip))
+                .listenAndAwait((ctx, request, factory) ->
+                        succeeded(factory.ok().payloadBody(request.payloadBody())));
+             HttpClient client = newClientBuilder(server, CLIENT_CTX, protocol)
+                     .appendClientFilter(new ContentEncodingHttpRequesterFilter(gzip))
+                     .build()) {
+            final HttpRequest request = client.post("/").contentEncoding(gzipDefault())
+                    .payloadBody(client.executionContext().bufferAllocator().fromAscii(repeat('x', MAX_PAYLOAD + 1)));
+            final HttpResponse response;
+            try {
+                response = client.request(request).toFuture().get();
             } catch (ExecutionException terminated) {
                 return;
             }

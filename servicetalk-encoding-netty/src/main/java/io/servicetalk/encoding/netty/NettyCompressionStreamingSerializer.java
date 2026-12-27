@@ -1,5 +1,5 @@
 /*
- * Copyright © 2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2021-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -79,16 +79,19 @@ final class NettyCompressionStreamingSerializer implements StreamingSerializerDe
                     return;
                 }
 
+                final Buffer buffer;
                 try { // onNext will produce AT-MOST N items (as received)
                     writeAndUpdateIndex(channel, next, true);
-                    Buffer buffer = drainChannelQueueToSingleBuffer(channel.inboundMessages(), allocator);
-                    if (buffer != null && buffer.readableBytes() > 0) {
-                        subscriber.onNext(buffer);
-                    } else { // Not enough data to decompress, ask for more
-                        subscription.request(1);
-                    }
+                    buffer = drainChannelQueueToSingleBuffer(channel.inboundMessages(), allocator);
                 } catch (Throwable t) {
                     throw new BufferEncodingException("Unexpected exception during decoding", t);
+                }
+
+                // Outside of the try block: an exception from downstream is not a decoding failure.
+                if (buffer != null && buffer.readableBytes() > 0) {
+                    subscriber.onNext(buffer);
+                } else { // Not enough data to decompress, ask for more
+                    subscription.request(1);
                 }
             }
 

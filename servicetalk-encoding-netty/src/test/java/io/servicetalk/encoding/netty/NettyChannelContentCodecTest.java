@@ -1,5 +1,5 @@
 /*
- * Copyright © 2021 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2021-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -39,11 +39,14 @@ import java.util.zip.GZIPOutputStream;
 import static io.servicetalk.buffer.api.EmptyBuffer.EMPTY_BUFFER;
 import static io.servicetalk.buffer.api.ReadOnlyBufferAllocators.DEFAULT_RO_ALLOCATOR;
 import static io.servicetalk.buffer.netty.BufferAllocators.DEFAULT_ALLOCATOR;
+import static io.servicetalk.concurrent.internal.DeliberateException.DELIBERATE_EXCEPTION;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @Deprecated
@@ -152,6 +155,17 @@ class NettyChannelContentCodecTest {
         gzipInputStream.close();
 
         assertThat(new String(inflated, 0, read, US_ASCII), equalTo(INPUT));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] codec={0}")
+    @MethodSource("params")
+    void decodePublisherDoesNotWrapDownstreamException(final ContentCodec codec) {
+        Buffer encoded = codec.encode(DEFAULT_ALLOCATOR.fromAscii(INPUT), DEFAULT_ALLOCATOR);
+        ExecutionException e = assertThrows(ExecutionException.class, () ->
+                codec.decode(Publisher.from(encoded), DEFAULT_ALLOCATOR).map(__ -> {
+                    throw DELIBERATE_EXCEPTION;
+                }).toFuture().get());
+        assertThat(e.getCause(), is(sameInstance(DELIBERATE_EXCEPTION)));
     }
 
     @ParameterizedTest

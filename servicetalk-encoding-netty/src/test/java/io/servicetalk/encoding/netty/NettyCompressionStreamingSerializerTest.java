@@ -1,5 +1,5 @@
 /*
- * Copyright © 2022 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2022-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -25,11 +25,13 @@ import io.servicetalk.serializer.api.StreamingSerializerDeserializer;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static io.servicetalk.buffer.api.ReadOnlyBufferAllocators.DEFAULT_RO_ALLOCATOR;
 import static io.servicetalk.buffer.netty.BufferAllocators.DEFAULT_ALLOCATOR;
 import static io.servicetalk.concurrent.api.Publisher.from;
+import static io.servicetalk.concurrent.internal.DeliberateException.DELIBERATE_EXCEPTION;
 import static io.servicetalk.encoding.netty.NettyCompression.deflateDefault;
 import static io.servicetalk.encoding.netty.NettyCompression.deflateDefaultStreaming;
 import static io.servicetalk.encoding.netty.NettyCompression.gzipDefault;
@@ -38,6 +40,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
+import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.sameInstance;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class NettyCompressionStreamingSerializerTest {
     enum StreamingType {
@@ -95,6 +100,19 @@ class NettyCompressionStreamingSerializerTest {
         assertThat(result.readableBytes(), equalTo(rawString.length() + rawBytes.length));
         assertThat(result.readBytes(rawString.length()).toString(UTF_8), equalTo(rawString));
         assertThat(result, equalTo(allocator.wrap(rawBytes)));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] type = {0}")
+    @EnumSource(StreamingType.class)
+    void deserializeDoesNotWrapDownstreamException(StreamingType type) throws Exception {
+        Buffer serialized = type.serializer.serialize(from(type.allocator.fromAscii("hello")), DEFAULT_ALLOCATOR)
+                .collect(DEFAULT_ALLOCATOR::newCompositeBuffer, CompositeBuffer::addBuffer).toFuture().get();
+        ExecutionException e = assertThrows(ExecutionException.class, () ->
+                type.serializer.deserialize(from(serialized), DEFAULT_ALLOCATOR)
+                        .map(__ -> {
+                            throw DELIBERATE_EXCEPTION;
+                        }).toFuture().get());
+        assertThat(e.getCause(), is(sameInstance(DELIBERATE_EXCEPTION)));
     }
 
     @ParameterizedTest(name = "{displayName} [{index}] type = {0}")
