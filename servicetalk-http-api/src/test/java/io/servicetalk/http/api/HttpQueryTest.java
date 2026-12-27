@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018, 2021, 2026 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -32,7 +32,9 @@ import static java.util.Arrays.asList;
 import static java.util.Collections.addAll;
 import static java.util.Collections.singletonList;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -294,6 +296,43 @@ class HttpQueryTest {
         iterator.remove();
 
         assertThrows(IllegalStateException.class, iterator::remove);
+    }
+
+    @Test
+    void iteratorRemoveAfterHasNextRemovesLastReturned() {
+        params.put("foo", newList("bar", "baz"));
+        params.put("empty", newList());
+        params.put("abc", newList("def"));
+        final HttpQuery query = new HttpQuery(params);
+
+        final Iterator<Map.Entry<String, String>> iterator = query.iterator();
+        iterator.next();
+        iterator.next();
+        assertThat(iterator.hasNext(), is(true));
+        iterator.remove();
+        assertThat(iteratorAsList(query.valuesIterator("foo")), contains("bar"));
+        assertThat(iteratorAsList(query.valuesIterator("abc")), contains("def"));
+
+        assertThat(iterator.next().getValue(), is("def"));
+        assertThat(iterator.hasNext(), is(false));
+        iterator.remove();
+        assertThat(query.contains("abc"), is(false));
+        assertThat(query.size(), is(1));
+    }
+
+    @Test
+    void iteratorRemoveAfterHasNextRemovesKeyWithoutValues() {
+        params.put("foo", newList("bar"));
+        params.put("abc", newList("def"));
+        final HttpQuery query = new HttpQuery(params);
+
+        final Iterator<Map.Entry<String, String>> iterator = query.iterator();
+        iterator.next();
+        assertThat(iterator.hasNext(), is(true));
+        iterator.remove();
+        assertThat(query.keys(), contains("abc"));
+        assertThat(query.isDirty(), is(true));
+        assertThat(iterator.next().getKey(), is("abc"));
     }
 
     @SuppressWarnings("unchecked")

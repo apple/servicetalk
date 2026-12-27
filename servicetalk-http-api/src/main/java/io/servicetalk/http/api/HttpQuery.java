@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -186,7 +186,7 @@ final class HttpQuery implements Iterable<Map.Entry<String, String>> {
 
     @Override
     public Iterator<Entry<String, String>> iterator() {
-        return new QueryIterator(params.entrySet().iterator(), this::markDirty);
+        return new QueryIterator(params.entrySet().iterator(), size(), this::markDirty);
     }
 
     Map<String, List<String>> queryParameters() {
@@ -250,10 +250,13 @@ final class HttpQuery implements Iterable<Map.Entry<String, String>> {
         private String key;
         private List<String> value;
         private Iterator<String> listIterator;
+        // Lets hasNext() answer without advancing the iterators, which remove() needs at the last returned value.
+        private int remaining;
 
-        private QueryIterator(final Iterator<Entry<String, List<String>>> mapIterator,
+        private QueryIterator(final Iterator<Entry<String, List<String>>> mapIterator, final int size,
                               final Runnable queryParamsUpdater) {
             this.mapIterator = mapIterator;
+            this.remaining = size;
             this.queryParamsUpdater = queryParamsUpdater;
             listIterator = emptyIterator();
             value = emptyList();
@@ -261,19 +264,7 @@ final class HttpQuery implements Iterable<Map.Entry<String, String>> {
 
         @Override
         public boolean hasNext() {
-            if (listIterator.hasNext()) {
-                return true;
-            }
-            while (mapIterator.hasNext()) {
-                final Entry<String, List<String>> entry = mapIterator.next();
-                key = entry.getKey();
-                value = entry.getValue();
-                listIterator = value.iterator();
-                if (listIterator.hasNext()) {
-                    return true;
-                }
-            }
-            return false;
+            return remaining > 0;
         }
 
         @Override
@@ -281,7 +272,14 @@ final class HttpQuery implements Iterable<Map.Entry<String, String>> {
             if (!hasNext()) {
                 throw new NoSuchElementException();
             }
+            while (!listIterator.hasNext()) {
+                final Entry<String, List<String>> entry = mapIterator.next();
+                key = entry.getKey();
+                value = entry.getValue();
+                listIterator = value.iterator();
+            }
             final String value = listIterator.next();
+            --remaining;
             assert key != null;
             // Make new references for key/value as otherwise if references are not processed sequentially/individually
             // (e.g. added to a collection) references in earlier entries will be overwritten to point to later entries.
