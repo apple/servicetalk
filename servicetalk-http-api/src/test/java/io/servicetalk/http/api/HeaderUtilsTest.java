@@ -275,7 +275,8 @@ class HeaderUtilsTest {
     @Test
     void pathMatchesTest() {
         assertTrue(pathMatches("/a/b/c", "/a/b/c"));
-        assertTrue(pathMatches("/a/b/cxxxx", "/a/b/c"));
+        assertTrue(pathMatches("/a/b/c/xxxx", "/a/b/c"));
+        assertFalse(pathMatches("/a/b/cxxxx", "/a/b/c"));
         assertTrue(pathMatches(new StringBuilder("/a/b/c"), new StringBuilder("/a/b/c")));
         assertTrue(pathMatches("/a/b/c", new StringBuilder("/a/b/c")));
 
@@ -284,12 +285,16 @@ class HeaderUtilsTest {
     }
 
     @Test
-    void pathMatchesComparesWholeCookiePath() {
+    void pathMatchesOnlyAtSegmentBoundary() {
         assertThat(pathMatches("/foo/bar", "/foo"), is(true));
         assertThat(pathMatches("/foo/bar", "/foo/"), is(true));
         assertThat(pathMatches("/foo", "/"), is(true));
         assertThat(pathMatches("/foo/bar", "foo"), is(true));
+        assertThat(pathMatches("/foo/bar", "foo/"), is(true));
+        assertThat(pathMatches("/foo", "foo"), is(true));
 
+        assertThat(pathMatches("/foobar", "/foo"), is(false));
+        assertThat(pathMatches("/foobar", "foo"), is(false));
         assertThat(pathMatches("/fox/bar", "/foo"), is(false));
         assertThat(pathMatches("/foo-bar", "/foo/"), is(false));
         assertThat(pathMatches("/ab", "/b"), is(false));

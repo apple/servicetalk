@@ -16,6 +16,8 @@
 package io.servicetalk.http.api;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.HashSet;
 import java.util.Iterator;
@@ -367,13 +369,14 @@ class DefaultHttpSetCookiesTest {
         }
     }
 
-    @Test
-    void removeSetCookiesKeepsCookieWithDifferentPath() {
+    @ParameterizedTest(name = "{displayName} [{index}]: path={0}")
+    @ValueSource(strings = {"/fox/bar", "/foobar", "/foobar/baz"})
+    void removeSetCookiesKeepsCookieWithDifferentPath(final String path) {
         final HttpHeaders headers = DefaultHttpHeadersFactory.INSTANCE.newHeaders();
         headers.add("set-cookie", "qwerty=12345; Domain=somecompany.co.uk; Path=/foo");
 
-        assertFalse(headers.getSetCookiesIterator("qwerty", "somecompany.co.uk", "/fox/bar").hasNext());
-        assertFalse(headers.removeSetCookies("qwerty", "somecompany.co.uk", "/fox/bar"));
+        assertFalse(headers.getSetCookiesIterator("qwerty", "somecompany.co.uk", path).hasNext());
+        assertFalse(headers.removeSetCookies("qwerty", "somecompany.co.uk", path));
         assertNotNull(headers.getSetCookie("qwerty"));
     }
 

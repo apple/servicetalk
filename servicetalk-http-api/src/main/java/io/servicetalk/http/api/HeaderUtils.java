@@ -447,11 +447,18 @@ public final class HeaderUtils {
         if (requestPath.length() == cookiePath.length()) {
             return contentEquals(requestPath, cookiePath);
         }
-        final boolean actualStartsWithSlash = cookiePath.charAt(0) == '/';
+        // Allow the cookie path to omit the leading slash.
+        final int offset = requestPath.charAt(0) == '/' && cookiePath.charAt(0) != '/' ? 1 : 0;
         final int length = min(cookiePath.length(), requestPath.length());
-        return regionMatches(requestPath, false, requestPath.charAt(0) == '/' &&
-                !actualStartsWithSlash ? 1 : 0, cookiePath, 0, length) &&
-                (requestPath.length() > cookiePath.length() || cookiePath.charAt(length) == '/');
+        if (!regionMatches(requestPath, false, offset, cookiePath, 0, length)) {
+            return false;
+        }
+        if (requestPath.length() < cookiePath.length()) {
+            return cookiePath.charAt(length) == '/';
+        }
+        // The cookie path is a prefix of the request path, it must end at a path segment boundary.
+        final int end = offset + length;
+        return end == requestPath.length() || cookiePath.charAt(length - 1) == '/' || requestPath.charAt(end) == '/';
     }
 
     /**
