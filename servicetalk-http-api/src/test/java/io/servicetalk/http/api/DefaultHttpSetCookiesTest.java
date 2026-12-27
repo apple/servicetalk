@@ -1,5 +1,5 @@
 /*
- * Copyright © 2018, 2021, 2026 Apple Inc. and the ServiceTalk project authors
+ * Copyright © 2018-2026 Apple Inc. and the ServiceTalk project authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,6 +16,8 @@
 package io.servicetalk.http.api;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.HashSet;
 import java.util.Iterator;
@@ -365,6 +367,17 @@ class DefaultHttpSetCookiesTest {
                     null, null, false, false, false), cookieItr.next()));
             assertFalse(cookieItr.hasNext());
         }
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}]: path={0}")
+    @ValueSource(strings = {"/fox/bar", "/foobar", "/foobar/baz"})
+    void removeSetCookiesKeepsCookieWithDifferentPath(final String path) {
+        final HttpHeaders headers = DefaultHttpHeadersFactory.INSTANCE.newHeaders();
+        headers.add("set-cookie", "qwerty=12345; Domain=somecompany.co.uk; Path=/foo");
+
+        assertFalse(headers.getSetCookiesIterator("qwerty", "somecompany.co.uk", path).hasNext());
+        assertFalse(headers.removeSetCookies("qwerty", "somecompany.co.uk", path));
+        assertNotNull(headers.getSetCookie("qwerty"));
     }
 
     @Test
