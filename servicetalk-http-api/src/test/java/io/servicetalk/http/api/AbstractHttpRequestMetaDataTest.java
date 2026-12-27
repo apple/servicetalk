@@ -324,6 +324,26 @@ public abstract class AbstractHttpRequestMetaDataTest<T extends HttpRequestMetaD
     }
 
     @Test
+    void appendPathSegmentsAfterQueryParameterChangesKeepsChanges() {
+        createFixture("/base?foo=bar&abc=def#fragment");
+        fixture.addQueryParameter("baz", "1 2");
+        fixture.removeQueryParameters("foo");
+        fixture.appendPathSegments("new");
+        assertThat(fixture.requestTarget(), is("/base/new?abc=def&baz=1%202#fragment"));
+        assertThat(fixture.queryParameter("baz"), is("1 2"));
+    }
+
+    @Test
+    void pathAfterQueryParameterChangesKeepsChanges() {
+        createFixture("/base?foo=bar&abc=def#fragment");
+        fixture.setQueryParameter("abc", "1 2");
+        fixture.removeQueryParameters("foo");
+        fixture.path("/new");
+        assertThat(fixture.requestTarget(), is("/new?abc=1%202#fragment"));
+        assertThat(fixture.queryParameter("abc"), is("1 2"));
+    }
+
+    @Test
     void testAppendAuthorityInFirstSegmentIsEscaped() {
         createFixture("");
         fixture.appendPathSegments("//authority");

@@ -182,6 +182,7 @@ class DefaultHttpRequestMetaData extends AbstractHttpMetaData implements HttpReq
 
     @Override
     public HttpRequestMetaData rawPath(final String path) {
+        checkDirtyQuery();
         Uri httpUri = lazyParseRequestTarget();
         validateFirstPathSegment(httpUri, path);
 
@@ -223,6 +224,7 @@ class DefaultHttpRequestMetaData extends AbstractHttpMetaData implements HttpReq
         if (segments.length == 0) {
             throw new IllegalArgumentException("At least one path segment must be provided");
         }
+        checkDirtyQuery();
         Uri httpUri = lazyParseRequestTarget();
         StringBuilder sb = new StringBuilder(httpUri.uri().length() + segments.length * 8);
 
